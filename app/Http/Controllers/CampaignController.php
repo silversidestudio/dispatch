@@ -42,9 +42,6 @@ class CampaignController extends Controller
         $canUseSimulation = (bool) $request->user()->is_platform_admin;
         $view = $request->validate(['view' => 'nullable|in:active,archived,trash'])['view'] ?? 'active';
         $query = Campaign::where('organisation_id', $organisation->id);
-        if (! $canUseSimulation) {
-            $query->where('delivery_mode', 'sendgrid_live');
-        }
         if ($view === 'trash') {
             $query->onlyTrashed();
         } else {
@@ -155,7 +152,6 @@ class CampaignController extends Controller
     public function show(Request $request, Organisation $organisation, Campaign $campaign)
     {
         $this->scope($organisation, $campaign);
-        abort_unless($request->user()->is_platform_admin || $campaign->delivery_mode === 'sendgrid_live', 404);
         $filters = $request->validate([
             'events_per_page' => ['sometimes', 'in:10,50,100'],
             'history_per_page' => ['sometimes', 'in:10,50,100'],
