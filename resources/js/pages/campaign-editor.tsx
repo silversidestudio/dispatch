@@ -30,7 +30,7 @@ export default function Editor({
     canUseSimulation: boolean;
 }) {
     const f = useForm({
-        delivery_mode: canUseSimulation ? campaign?.delivery_mode ?? 'simulation' : 'sendgrid_live',
+        delivery_mode: campaign?.delivery_mode ?? 'sendgrid_live',
         open_tracking: campaign?.open_tracking ?? false,
         click_tracking: campaign?.click_tracking ?? false,
         name: campaign?.name ?? '',
@@ -94,9 +94,9 @@ export default function Editor({
                 >
                     {canUseSimulation ? (
                         <Select label="Delivery mode" value={f.data.delivery_mode} change={(v) => f.setData('delivery_mode', v)}>
+                            <option value="sendgrid_live">Send with SendGrid</option>
                             <option value="simulation">Simulation · stays in {appName}</option>
                             <option value="sendgrid_sandbox">SendGrid test · no email delivered</option>
-                            <option value="sendgrid_live">Send with SendGrid</option>
                         </Select>
                     ) : (
                         <p className="text-sm font-medium">Send with SendGrid</p>

@@ -130,7 +130,7 @@ class CampaignController extends Controller
             }
             $d['delivery_mode'] = 'sendgrid_live';
         }
-        $d += ['delivery_mode' => 'simulation', 'open_tracking' => false, 'click_tracking' => false];
+        $d += ['delivery_mode' => 'sendgrid_live', 'open_tracking' => false, 'click_tracking' => false];
         app(AudienceService::class)->query($organisation->id, $d['audience_type'], $d['audience_id']);
         $d['html'] = app(EmailContentService::class)->clean($d['html']);
         $c = DB::transaction(function () use ($campaign, $organisation, $d, $r) {
