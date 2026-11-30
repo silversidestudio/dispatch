@@ -50,6 +50,7 @@ function conditionSummary(rule: Rule, lists: { id: number; name: string }[]): st
 export default function Audiences({
     company,
     lists,
+    segmentLists,
     segments,
     canManage,
     view,
@@ -60,16 +61,18 @@ export default function Audiences({
         name: string;
         description: string | null;
         contacts_count: number;
+        is_test: boolean;
         deleted_at?: string | null;
         archived_at?: string | null;
         delete_block_reason?: string | null;
     }[];
+    segmentLists: { id: number; name: string }[];
     segments: Segment[];
     canManage: boolean;
-    view: 'active' | 'archived' | 'trash';
+    view: 'active' | 'test' | 'archived' | 'trash';
 }) {
     const base = `/organisations/${company.id}`;
-    const f = useForm({ name: '', description: '' });
+    const f = useForm({ name: '', description: '', is_test: view === 'test' });
     const seg = useForm({ name: '', rules: [{ field: 'status', value: 'active', key: '' }] as Rule[] });
     const [edit, setEdit] = useState<number | null>(null);
     const [search, setSearch] = useState('');
@@ -78,32 +81,36 @@ export default function Audiences({
     return (
         <Workspace
             title="Audiences"
-            subtitle={`${company.name} · Viewing: ${{ active: 'Active mailing lists', archived: 'Archived mailing lists', trash: 'Recently deleted mailing lists' }[view]} · Eligibility is managed on each contact.`}
+            subtitle={`${company.name} · Viewing: ${{ active: 'Active mailing lists', test: 'Test audiences', archived: 'Archived mailing lists', trash: 'Recently deleted mailing lists' }[view]} · Eligibility is managed on each contact.`}
         >
             <div className="grid gap-6 lg:grid-cols-2">
                 <div className="space-y-6">
                     <Panel
-                        title={{ active: 'Active mailing lists', archived: 'Archived mailing lists', trash: 'Recently deleted mailing lists' }[view]}
+                        title={{ active: 'Active mailing lists', test: 'Test audiences', archived: 'Archived mailing lists', trash: 'Recently deleted mailing lists' }[view]}
                         description={
                             {
                                 active: 'Current lists available when building a campaign audience.',
+                                test: 'Lists set aside for internal campaign checks. This label does not limit sending.',
                                 archived: 'Retired lists kept for reference; they are unavailable to new campaign audiences.',
                                 trash: 'Deleted lists can be restored. Contact memberships are retained.',
                             }[view]
                         }
                     >
                         <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Mailing list view">
-                            {(['active', 'archived', 'trash'] as const).map((tab) => (
+                            {(['active', 'test', 'archived', 'trash'] as const).map((tab) => (
                                 <Button
                                     key={tab}
                                     size="sm"
                                     variant={view === tab ? 'default' : 'outline'}
                                     aria-pressed={view === tab}
                                     className={view === tab ? 'ring-primary ring-2 ring-offset-2' : ''}
-                                    onClick={() => router.get(`${base}/audiences`, { view: tab }, { preserveState: true })}
+                                    onClick={() => {
+                                        if (!f.data.name && !f.data.description) f.setData('is_test', tab === 'test');
+                                        router.get(`${base}/audiences`, { view: tab }, { preserveState: true });
+                                    }}
                                 >
                                     {view === tab && <Check aria-hidden="true" />}
-                                    {{ active: 'Active', archived: 'Archived', trash: 'Recently deleted' }[tab]}
+                                    {{ active: 'Active', test: 'Test audiences', archived: 'Archived', trash: 'Recently deleted' }[tab]}
                                 </Button>
                             ))}
                         </div>
@@ -118,13 +125,18 @@ export default function Audiences({
                                             {list.name}
                                         </Link>
                                     )}
+                                    {list.is_test && (
+                                        <span className="bg-amber-500/10 text-amber-800 dark:text-amber-300 ml-2 inline-flex rounded-full px-2 py-0.5 text-xs font-medium">
+                                            Test audience
+                                        </span>
+                                    )}
                                     {view !== 'trash' && (
                                         <span className="text-muted-foreground float-right text-sm">{list.contacts_count} contacts</span>
                                     )}
                                     <p className="text-muted-foreground mt-1 text-sm">{list.description || 'No description'}</p>
                                     {canManage && (
                                         <div className="mt-3 flex gap-2">
-                                            {view === 'active' && (
+                                            {(view === 'active' || view === 'test') && (
                                                 <>
                                                     <ConfirmDialog
                                                         trigger={
@@ -140,7 +152,7 @@ export default function Audiences({
                                                     />
                                                 </>
                                             )}
-                                            {view !== 'active' && (
+                                            {(view === 'archived' || view === 'trash') && (
                                                 <Button size="sm" variant="outline" onClick={() => router.post(`${base}/lists/${list.id}/restore`)}>
                                                     Restore
                                                 </Button>
@@ -172,12 +184,16 @@ export default function Audiences({
                             ))}
                             {filteredLists.length === 0 && (
                                 <p className="text-muted-foreground rounded-xl border border-dashed p-6 text-center text-sm">
-                                    {lists.length ? 'No lists match your filter.' : 'No mailing lists yet.'}
+                                    {lists.length
+                                        ? 'No lists match your filter.'
+                                        : view === 'test'
+                                          ? 'No test audiences yet.'
+                                          : 'No mailing lists yet.'}
                                 </p>
                             )}
                         </div>
                     </Panel>
-                    {canManage && view === 'active' && (
+                    {canManage && (view === 'active' || view === 'test') && (
                         <Panel
                             title="Create a mailing list"
                             description="Give the list a clear name so it’s easy to recognise when choosing a campaign audience."
@@ -191,6 +207,18 @@ export default function Audiences({
                             >
                                 <Field label="List name" required value={f.data.name} change={(v) => f.setData('name', v)} />
                                 <Field label="List description" value={f.data.description} change={(v) => f.setData('description', v)} />
+                                <label className="flex items-start gap-3 text-sm">
+                                    <input
+                                        type="checkbox"
+                                        className="accent-primary mt-1 size-4"
+                                        checked={f.data.is_test}
+                                        onChange={(event) => f.setData('is_test', event.target.checked)}
+                                    />
+                                    <span>
+                                        <span className="block font-medium">Test audience</span>
+                                        <span className="text-muted-foreground">Show this list in the Test audiences tab. This label does not restrict sending.</span>
+                                    </span>
+                                </label>
                                 <Errors errors={f.errors} />
                                 <Button disabled={f.processing}>Create list</Button>
                             </form>
@@ -212,9 +240,9 @@ export default function Audiences({
                                     </p>
                                     <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Segment conditions">
                                         {segment.rules.map((rule, index) => (
-                                            <span key={`${rule.field}-${index}`} className="contents">
+                                                <span key={`${rule.field}-${index}`} className="contents">
                                                 {index > 0 && <span className="text-muted-foreground text-xs">and</span>}
-                                                <span className="bg-muted rounded-md px-2 py-1 text-xs">{conditionSummary(rule, lists)}</span>
+                                                <span className="bg-muted rounded-md px-2 py-1 text-xs">{conditionSummary(rule, segmentLists)}</span>
                                             </span>
                                         ))}
                                     </div>

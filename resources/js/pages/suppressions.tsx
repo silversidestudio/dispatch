@@ -41,13 +41,13 @@ export default function Suppressions({
     return (
         <Workspace
             title="Suppressed addresses"
-            subtitle={`${company.name} · Addresses here are excluded from every campaign in this workspace, regardless of mailing list.`}
+            subtitle={`${company.name} · These company-wide opt-outs apply across all mailing lists. Someone can re-subscribe to a specific list by signing up and confirming again.`}
         >
             <Metrics data={{ 'Suppressed addresses': total }} />
             {canManage && (
                 <Panel
                     title="Import unsubscribe list"
-                    description="Import a list of addresses that should not receive campaigns. They stay excluded even if added to a contact list later."
+                    description="Import addresses that should not receive campaigns. A person can later re-subscribe to a specific list by confirming a new sign-up."
                 >
                     <form
                         className="grid max-w-3xl gap-4 sm:grid-cols-2"
@@ -101,7 +101,7 @@ export default function Suppressions({
 
             <Panel
                 title="Recent imports"
-                description="An address stays suppressed if it appears in a contact import or mailing list later."
+                description="An imported opt-out remains in effect across lists unless the address owner confirms a new subscription to a specific list."
             >
                 {imports.length ? (
                     <div className="overflow-x-auto">
@@ -145,7 +145,7 @@ export default function Suppressions({
 
             <Panel
                 title="Suppressed addresses"
-                description="These addresses are excluded from every campaign in this workspace. Adding one again will not remove its suppression."
+                description="These opt-outs remain company-wide. A new confirmed subscription applies only to the list chosen; it does not restore access to other lists."
             >
                 {suppressions.data.length ? (
                     <div className="overflow-x-auto">
@@ -175,7 +175,9 @@ export default function Suppressions({
                     <div className="rounded-lg border border-dashed p-8 text-center">
                         <ShieldBan className="text-muted-foreground mx-auto mb-2 h-6 w-6" />
                         <p className="font-medium">No suppressed addresses yet</p>
-                        <p className="text-muted-foreground text-sm">Import a CSV of addresses to exclude them from all campaigns.</p>
+                        <p className="text-muted-foreground text-sm">
+                            Import a CSV of addresses to exclude them from campaigns across the workspace.
+                        </p>
                     </div>
                 )}
                 <Pages page={suppressions} />

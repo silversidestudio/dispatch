@@ -9,11 +9,17 @@ use App\Http\Controllers\ContentController;
 use App\Http\Controllers\ImportController as I;
 use App\Http\Controllers\ProviderController;
 use App\Http\Controllers\SendGridWebhookController;
+use App\Http\Controllers\SubscriptionController;
 use App\Http\Controllers\SuppressionController;
 use App\Http\Controllers\UnsubscribeController;
 use App\Services\UnsubscribeService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+
+Route::get('/subscribe/{token}', [SubscriptionController::class, 'show'])->where('token', '[A-Za-z0-9]{64}')->middleware('throttle:60,1')->name('subscriptions.show');
+Route::post('/subscribe/{token}', [SubscriptionController::class, 'store'])->where('token', '[A-Za-z0-9]{64}')->middleware('throttle:10,1')->name('subscriptions.store');
+Route::get('/subscribe/confirm/{token}', [SubscriptionController::class, 'confirmation'])->where('token', '[A-Za-z0-9]{64}')->middleware('throttle:30,1')->name('subscriptions.confirm');
+Route::post('/subscribe/confirm/{token}', [SubscriptionController::class, 'confirm'])->where('token', '[A-Za-z0-9]{64}')->middleware('throttle:10,1')->name('subscriptions.confirm.store');
 
 Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')->group(function () {
     Route::patch('sendgrid-credentials', [ProviderController::class, 'credentials'])->middleware('throttle:10,1');

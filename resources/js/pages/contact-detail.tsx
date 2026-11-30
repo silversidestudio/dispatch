@@ -3,11 +3,19 @@ import { Button } from '@/components/ui/button';
 import { Errors, Panel, Workspace } from '@/components/workspace';
 import { contactFieldLabel, eligibilityLabel, readableLabel } from '@/lib/labels';
 import { router, useForm } from '@inertiajs/react';
-type Evidence = { id: number; basis: string; evidence: string; method: string; recorded_at: string };
+type Evidence = {
+    id: number;
+    basis: string;
+    evidence: string;
+    method: string;
+    recorded_at: string;
+    mailing_list?: { id: number; name: string } | null;
+};
 export default function Detail({
     company,
     contact,
     eligible,
+    eligibleLists,
     canManage,
     canPrivacy,
     evidence,
@@ -17,6 +25,7 @@ export default function Detail({
     company: Company;
     contact: Contact;
     eligible: boolean;
+    eligibleLists: string[];
     canManage: boolean;
     canPrivacy: boolean;
     evidence: Evidence[];
@@ -40,7 +49,7 @@ export default function Detail({
     return (
         <Workspace
             title={contact.email}
-            subtitle={`${company.name} · ${eligible ? 'Eligible for marketing' : 'Not eligible for marketing'}${suppression ? ' · Suppressed: ' + eligibilityLabel(suppression.reason) : ''}`}
+            subtitle={`${company.name} · ${eligible ? 'Eligible for marketing' : eligibleLists.length ? `${suppression ? 'Reconfirmed for' : 'Confirmed for'} ${eligibleLists.join(', ')} only` : 'Not eligible for marketing'}${suppression ? ` · Company-wide ${eligibilityLabel(suppression.reason)} remains for other lists` : ''}`}
         >
             <Panel title="Contact profile">
                 <form
@@ -122,7 +131,7 @@ export default function Detail({
                     </Panel>
                     <Panel
                         title="Suppress contact"
-                    description="This contact will be excluded from every list and campaign in the company. Editing the contact will not remove the suppression."
+                        description="This contact will be excluded from every list and campaign in the company. Editing the contact will not remove the suppression."
                     >
                         <form
                             className="space-y-4"
@@ -148,7 +157,8 @@ export default function Detail({
                     evidence.map((e) => (
                         <div key={e.id} className="border-b py-3 text-sm">
                             <p className="font-medium">
-                                {eligibilityLabel(e.basis)} · {e.method === 'csv_import' ? 'CSV import' : e.method}
+                                {eligibilityLabel(e.basis)}
+                                {e.mailing_list ? ` for ${e.mailing_list.name}` : ''} · {e.method === 'csv_import' ? 'CSV import' : e.method}
                             </p>
                             <p>{e.evidence}</p>
                             <time className="text-muted-foreground text-xs">{new Date(e.recorded_at).toLocaleString()}</time>

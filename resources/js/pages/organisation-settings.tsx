@@ -17,6 +17,8 @@ type Props = {
         email_branding?: Branding | null;
         workspace_branding?: { primary_color?: string } | null;
         tracking: { open: boolean; click: boolean; reviewed_at: string | null };
+        public_subscriptions_enabled: boolean;
+        privacy_policy_url: string | null;
     };
     canUpdate: boolean;
     canManageMembers: boolean;
@@ -25,6 +27,10 @@ type Props = {
 export default function OrganisationSettings({ organisation, canUpdate, canManageMembers, members }: Props) {
     const f = useForm({ name: organisation.name, website: organisation.website ?? '', postal_address: organisation.postal_address ?? '' });
     const transfer = useForm({ member_id: '', confirmation: '' });
+    const subscriptionSettings = useForm({
+        public_subscriptions_enabled: organisation.public_subscriptions_enabled,
+        privacy_policy_url: organisation.privacy_policy_url ?? '',
+    });
     return (
         <Workspace title="Workspace settings" subtitle={organisation.name}>
             <Panel
@@ -55,6 +61,46 @@ export default function OrganisationSettings({ organisation, canUpdate, canManag
             </Panel>
             <WorkspaceBranding id={organisation.id} primaryColor={organisation.workspace_branding?.primary_color} canUpdate={canUpdate} />
             <EmailBranding id={organisation.id} branding={organisation.email_branding} canUpdate={canUpdate} />
+            <Panel
+                title="Public subscriptions"
+                description="Allow people to subscribe to individual mailing lists through a hosted sign-up page. Subscribers must confirm by email before they become eligible for that list."
+            >
+                <form
+                    className="max-w-xl space-y-4"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        subscriptionSettings.patch(`/organisations/${organisation.id}/subscription-settings`);
+                    }}
+                >
+                    <label className="flex items-start gap-3 text-sm">
+                        <input
+                            type="checkbox"
+                            className="accent-primary mt-1 size-4"
+                            checked={subscriptionSettings.data.public_subscriptions_enabled}
+                            disabled={!canUpdate}
+                            onChange={(event) => subscriptionSettings.setData('public_subscriptions_enabled', event.target.checked)}
+                        />
+                        <span>
+                            <span className="block font-medium">Allow hosted sign-up pages</span>
+                            <span className="text-muted-foreground">Each mailing list can then have its own shareable subscription link.</span>
+                        </span>
+                    </label>
+                    <div className="space-y-2">
+                        <Label htmlFor="privacy-policy-url">Privacy notice link</Label>
+                        <Input
+                            id="privacy-policy-url"
+                            type="url"
+                            placeholder="https://example.com/privacy"
+                            value={subscriptionSettings.data.privacy_policy_url}
+                            disabled={!canUpdate}
+                            onChange={(event) => subscriptionSettings.setData('privacy_policy_url', event.target.value)}
+                        />
+                        <p className="text-muted-foreground text-sm">Shown on sign-up pages when provided.</p>
+                    </div>
+                    {canUpdate && <Button disabled={subscriptionSettings.processing}>Save subscription settings</Button>}
+                    <Errors errors={subscriptionSettings.errors} />
+                </form>
+            </Panel>
             {canManageMembers && (
                 <>
                     <Panel title="Members" description="The owner manages membership roles.">

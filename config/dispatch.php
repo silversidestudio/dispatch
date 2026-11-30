@@ -9,7 +9,7 @@ return [
     'sendgrid' => [
         'enabled' => (bool) env('SENDGRID_ENABLED', false), 'live_enabled' => (bool) env('SENDGRID_LIVE_SENDING_ENABLED', false),
         'per_minute' => (int) env('SENDGRID_REQUESTS_PER_MINUTE', 60), 'timeout' => 15, 'max_attempts' => 5,
-        'signature_tolerance' => 300, 'identity_max_age_days' => 7,
+        'signature_tolerance' => 300, 'identity_max_age_days' => (int) env('DISPATCH_SENDGRID_IDENTITY_MAX_AGE_DAYS', 90),
     ],
     'pilot' => [
         'enabled' => (bool) env('DISPATCH_PILOT_ENABLED', true),
