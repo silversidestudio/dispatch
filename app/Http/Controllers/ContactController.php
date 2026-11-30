@@ -66,7 +66,22 @@ class ContactController extends Controller
         Gate::authorize('view', $organisation);
         abort_unless($contact->organisation_id === $organisation->id, 404);
 
-        return Inertia::render('contact-detail', ['company' => $organisation, 'contact' => $contact, 'eligible' => app(EligibilityService::class)->eligible($contact), 'canManage' => Gate::allows('manageCampaigns', $organisation), 'canPrivacy' => Gate::allows('update', $organisation), 'evidence' => EligibilityRecord::where('organisation_id', $organisation->id)->where('contact_id', $contact->id)->latest('id')->get(), 'suppression' => Suppression::where('organisation_id', $organisation->id)->where('email', $contact->email)->first(), 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->contact_id', $contact->id)->latest('id')->limit(40)->get()]);
+        $suppression = Suppression::where('organisation_id', $organisation->id)->where('email', $contact->email)->first();
+        $listEvidence = EligibilityRecord::with('mailingList:id,name')
+            ->where('organisation_id', $organisation->id)
+            ->where('contact_id', $contact->id)
+            ->where('basis', 'consent')
+            ->whereNotNull('mailing_list_id')
+            ->latest('id')
+            ->get();
+        $memberListIds = $contact->lists()->where('organisation_id', $organisation->id)->whereNull('mailing_lists.archived_at')->pluck('mailing_lists.id')->all();
+        $eligibleLists = $contact->status === 'active' && (! $suppression || $suppression->reason === 'unsubscribed')
+            ? $listEvidence->filter(fn ($record) => $record->mailingList
+                && in_array($record->mailing_list_id, $memberListIds, true)
+                && (! $suppression || $record->recorded_at->gt($suppression->created_at)))->pluck('mailingList.name')->unique()->values()
+            : collect();
+
+        return Inertia::render('contact-detail', ['company' => $organisation, 'contact' => $contact, 'eligible' => app(EligibilityService::class)->eligible($contact), 'eligibleLists' => $eligibleLists, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'canPrivacy' => Gate::allows('update', $organisation), 'evidence' => EligibilityRecord::with('mailingList:id,name')->where('organisation_id', $organisation->id)->where('contact_id', $contact->id)->latest('id')->get(), 'suppression' => $suppression, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->contact_id', $contact->id)->latest('id')->limit(40)->get()]);
     }
 
     public function update(Request $r, Organisation $organisation, Contact $contact)

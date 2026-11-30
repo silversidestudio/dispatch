@@ -9,6 +9,7 @@ use App\Models\Contact;
 use App\Models\ContactImport;
 use App\Models\EligibilityRecord;
 use App\Models\ImportRow;
+use App\Models\MailingListSubscription;
 use App\Models\Organisation;
 use App\Services\EligibilityService;
 use Illuminate\Http\Request;
@@ -46,6 +47,7 @@ class ContactPrivacyController extends Controller
             $c->update(['email' => $erased, 'first_name' => null, 'last_name' => null, 'company_name' => null, 'telephone' => null, 'source' => 'Erased', 'attributes' => null, 'status' => 'archived', 'eligibility' => 'administratively_blocked']);
             CampaignRecipient::where('organisation_id', $organisation->id)->where('contact_id', $c->id)->update(['email' => $erased, 'personalisation' => json_encode([])]);
             EligibilityRecord::where('organisation_id', $organisation->id)->where('contact_id', $c->id)->update(['evidence' => 'Personal evidence erased on approved request.', 'method' => 'Erased', 'policy_version' => null, 'metadata' => null]);
+            MailingListSubscription::where('organisation_id', $organisation->id)->where('email', $old)->update(['email' => $erased, 'first_name' => null, 'last_name' => null, 'status' => 'erased', 'confirmation_token_hash' => null, 'expires_at' => null]);
             ImportRow::whereIn('contact_import_id', ContactImport::where('organisation_id', $organisation->id)->select('id'))->where('email', $old)->update(['email' => null]);
             ContactImport::where('organisation_id', $organisation->id)->orderBy('id')->chunkById(50, function ($imports) use ($old) {
                 foreach ($imports as $i) {
@@ -58,6 +60,6 @@ class ContactPrivacyController extends Controller
             AuditLog::record('contact.erased', $organisation->id, ['contact_id' => $c->id, 'snapshot_redaction' => 'Explicit privacy exception to content immutability; suppression retained.']);
         });
 
-        return back()->with('success','Personal contact data erased. Minimal suppression and audit evidence retained.');
+        return back()->with('success', 'Personal contact data erased. Minimal suppression and audit evidence retained.');
     }
 }

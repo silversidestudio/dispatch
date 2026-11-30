@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\Contact;
+use App\Models\EligibilityRecord;
 use App\Models\MailingList;
 use App\Models\Organisation;
 use App\Models\Segment;
@@ -12,6 +13,7 @@ use App\Services\AudienceService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
 
 class AudienceController extends Controller
@@ -20,13 +22,17 @@ class AudienceController extends Controller
     {
         Gate::authorize('view', $organisation);
 
-        $view = $request->validate(['view' => 'nullable|in:active,archived,trash'])['view'] ?? 'active';
+        $view = $request->validate(['view' => 'nullable|in:active,test,archived,trash'])['view'] ?? 'active';
         $lists = MailingList::query()->where('organisation_id', $organisation->id);
         if ($view === 'trash') {
             $lists->onlyTrashed();
         } else {
             $lists->whereNull('deleted_at');
-            $view === 'active' ? $lists->whereNull('archived_at') : $lists->whereNotNull('archived_at');
+            if ($view === 'archived') {
+                $lists->whereNotNull('archived_at');
+            } else {
+                $lists->whereNull('archived_at')->where('is_test', $view === 'test');
+            }
         }
 
         $campaignListIds = Campaign::withTrashed()
@@ -57,14 +63,14 @@ class AudienceController extends Controller
             return $list;
         });
 
-        return Inertia::render('audiences', ['company' => $organisation, 'lists' => $lists, 'view' => $view, 'segments' => Segment::where('organisation_id', $organisation->id)->get()->map(fn ($s) => [...$s->toArray(), 'total' => app(AudienceService::class)->query($organisation->id, 'segment', $s->id)->count(), 'eligible' => app(AudienceService::class)->query($organisation->id, 'segment', $s->id, true)->count()]), 'canManage' => Gate::allows('manageCampaigns', $organisation)]);
+        return Inertia::render('audiences', ['company' => $organisation, 'lists' => $lists, 'segmentLists' => MailingList::withTrashed()->where('organisation_id', $organisation->id)->get(['id', 'name']), 'view' => $view, 'segments' => Segment::where('organisation_id', $organisation->id)->get()->map(fn ($s) => [...$s->toArray(), 'total' => app(AudienceService::class)->query($organisation->id, 'segment', $s->id)->count(), 'eligible' => app(AudienceService::class)->query($organisation->id, 'segment', $s->id, true)->count()]), 'canManage' => Gate::allows('manageCampaigns', $organisation)]);
     }
 
     public function listStore(Request $r, Organisation $organisation)
     {
         Gate::authorize('manageCampaigns', $organisation);
-        $d = $r->validate(['name' => 'required|string|max:120', 'description' => 'nullable|string|max:2000']);
-        $l = MailingList::create(['organisation_id' => $organisation->id, ...$d]);
+        $d = $r->validate(['name' => 'required|string|max:120', 'description' => 'nullable|string|max:2000', 'is_test' => 'sometimes|boolean']);
+        $l = MailingList::create(['organisation_id' => $organisation->id, ...$d, 'is_test' => $d['is_test'] ?? false]);
         AuditLog::record('list.created', $organisation->id, ['list_id' => $l->id]);
 
         return back()->with('success', 'Mailing list created.');
@@ -75,7 +81,20 @@ class AudienceController extends Controller
         Gate::authorize('manageCampaigns', $organisation);
         abort_unless($list->organisation_id === $organisation->id, 404);
         abort_if($list->archived_at, 422, 'Restore this list before editing it.');
-        $list->update($r->validate(['name' => 'required|string|max:120', 'description' => 'nullable|string|max:2000']));
+        $data = $r->validate([
+            'name' => 'required|string|max:120',
+            'description' => 'nullable|string|max:2000',
+            'is_test' => 'sometimes|boolean',
+            'subscriber_page_description' => 'nullable|string|max:2000',
+            'subscription_page_enabled' => 'sometimes|boolean',
+        ]);
+        if (($data['subscription_page_enabled'] ?? false) && ! $organisation->public_subscriptions_enabled) {
+            return back()->withErrors(['subscription_page_enabled' => 'Enable subscription pages in workspace settings first.']);
+        }
+        if (($data['subscription_page_enabled'] ?? false) && ! $list->subscription_token) {
+            $data['subscription_token'] = Str::random(64);
+        }
+        $list->update($data);
         AuditLog::record('list.updated', $organisation->id, ['list_id' => $list->id]);
 
         return back()->with('success', 'List updated.');
@@ -130,9 +149,37 @@ class AudienceController extends Controller
     {
         Gate::authorize('view', $organisation);
         abort_unless($list->organisation_id === $organisation->id, 404);
-        $search = $r->validate(['search' => 'nullable|string|max:120'])['search'] ?? '';
+        $filters = $r->validate([
+            'search' => 'nullable|string|max:120',
+            'contacts_view' => 'nullable|in:all,members,select',
+        ]);
+        $search = $filters['search'] ?? '';
+        $contactsView = $filters['contacts_view'] ?? 'all';
+        $canManage = Gate::allows('manageCampaigns', $organisation) && ! $list->archived_at;
+        abort_if($contactsView === 'select' && ! $canManage, 403);
 
-        return Inertia::render('list-detail', ['company' => $organisation, 'list' => $list, 'contacts' => Contact::where('organisation_id', $organisation->id)->where('email', 'like', "%$search%")->withExists(['lists as member' => fn ($q) => $q->where('mailing_lists.id', $list->id)])->orderBy('email')->paginate(25)->withQueryString(), 'eligible' => $list->archived_at ? 0 : app(AudienceService::class)->query($organisation->id, 'list', $list->id, true)->count(), 'canManage' => Gate::allows('manageCampaigns', $organisation) && ! $list->archived_at, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->list_id', $list->id)->latest('id')->limit(20)->get()]);
+        $contactsQuery = Contact::where('organisation_id', $organisation->id)
+            ->where('email', 'like', "%$search%")
+            ->withExists(['lists as member' => fn ($q) => $q->where('mailing_lists.id', $list->id)]);
+
+        if ($contactsView === 'members') {
+            $contactsQuery->whereHas('lists', fn ($q) => $q->where('mailing_lists.id', $list->id));
+        }
+
+        $contacts = $contactsQuery
+            ->selectSub(EligibilityRecord::selectRaw('1')
+                ->whereColumn('eligibility_records.contact_id', 'contacts.id')
+                ->whereColumn('eligibility_records.organisation_id', 'contacts.organisation_id')
+                ->where('eligibility_records.mailing_list_id', $list->id)
+                ->where('eligibility_records.basis', 'consent')
+                ->where(function ($eligible) {
+                    $eligible->whereNotExists(fn ($q) => $q->selectRaw('1')->from('suppressions')->whereColumn('suppressions.organisation_id', 'contacts.organisation_id')->whereColumn('suppressions.email', 'contacts.email'))
+                        ->orWhereExists(fn ($q) => $q->selectRaw('1')->from('suppressions')->whereColumn('suppressions.organisation_id', 'contacts.organisation_id')->whereColumn('suppressions.email', 'contacts.email')->where('suppressions.reason', 'unsubscribed')->whereColumn('eligibility_records.recorded_at', '>', 'suppressions.created_at'));
+                })
+                ->limit(1), 'list_subscription_eligible')
+            ->orderBy('email')->paginate(25)->withQueryString();
+
+        return Inertia::render('list-detail', ['company' => $organisation, 'list' => [...$list->toArray(), 'subscription_url' => $organisation->public_subscriptions_enabled && $list->subscription_page_enabled && $list->subscription_token && ! $list->archived_at ? route('subscriptions.show', $list->subscription_token) : null], 'publicSubscriptionsEnabled' => (bool) $organisation->public_subscriptions_enabled, 'contacts' => $contacts, 'contactsView' => $contactsView, 'allContactCount' => Contact::where('organisation_id', $organisation->id)->count(), 'listContactCount' => $list->contacts()->count(), 'eligible' => $list->archived_at ? 0 : app(AudienceService::class)->query($organisation->id, 'list', $list->id, true)->count(), 'canManage' => $canManage, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->list_id', $list->id)->latest('id')->limit(20)->get()]);
     }
 
     public function membership(Request $r, Organisation $organisation, MailingList $list)

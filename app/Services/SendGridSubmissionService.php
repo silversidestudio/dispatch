@@ -34,7 +34,7 @@ class SendGridSubmissionService
                 return null;
             }
             $contact = Contact::where('organisation_id', $c->organisation_id)->lockForUpdate()->find($r->contact_id);
-            if (! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligible($contact)) {
+            if (! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligibleForAudience($contact, $c->audience_type, $c->audience_id, $c->snapshot['audience']['rules'] ?? null)) {
                 $r->update(['status' => 'suppressed']);
                 app(CampaignService::class)->event($r, 'suppressed', 'suppressed-'.$r->id);
 
@@ -81,7 +81,7 @@ class SendGridSubmissionService
         $r = $initial->fresh();
         $c = Campaign::findOrFail($r->campaign_id);
         $contact = Contact::where('organisation_id', $r->organisation_id)->find($r->contact_id);
-        if ($c->status !== 'processing' || Organisation::whereKey($c->organisation_id)->value('status') !== 'active' || ! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligible($contact) || app(ProviderReadiness::class)->errors($c, true)) {
+        if ($c->status !== 'processing' || Organisation::whereKey($c->organisation_id)->value('status') !== 'active' || ! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligibleForAudience($contact, $c->audience_type, $c->audience_id, $c->snapshot['audience']['rules'] ?? null) || app(ProviderReadiness::class)->errors($c, true)) {
             $this->finish($attempt, new SubmissionResult('not_submitted', '', null, 'pre_submission_guard'));
 
             return;

@@ -23,7 +23,7 @@ export default function Editor({
     company: Company;
     campaign: Campaign | null;
     identities: Identity[];
-    lists: { id: number; name: string }[];
+    lists: { id: number; name: string; is_test: boolean }[];
     segments: { id: number; name: string }[];
     templates: Template[];
     defaultEmail: { html: string; text_body: string };
@@ -132,7 +132,7 @@ export default function Editor({
                             <option value="">Choose a list or segment</option>
                             {(f.data.audience_type === 'list' ? lists : segments).map((a) => (
                                 <option value={a.id} key={a.id}>
-                                    {a.name}
+                                    {a.name}{'is_test' in a && a.is_test ? ' · Test audience' : ''}
                                 </option>
                             ))}
                         </Select>

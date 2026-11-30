@@ -18,6 +18,7 @@ export type Contact = {
     attributes: Record<string, string> | null;
     created_at: string;
     member?: boolean;
+    list_subscription_eligible?: boolean;
 };
 export type Page<T> = { data: T[]; prev_page_url: string | null; next_page_url: string | null; total: number; current_page: number };
 export function Field({

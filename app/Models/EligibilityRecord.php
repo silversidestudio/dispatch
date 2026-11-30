@@ -12,4 +12,9 @@ class EligibilityRecord extends Model
     {
         return ['metadata' => 'array', 'recorded_at' => 'datetime'];
     }
+
+    public function mailingList()
+    {
+        return $this->belongsTo(MailingList::class);
+    }
 }

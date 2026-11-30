@@ -59,7 +59,7 @@ class HandleInertiaRequests extends Middleware
             'organisations' => $request->user()?->organisations()->where('status', 'active')->get()->map(fn ($o) => ['id' => $o->id, 'name' => $o->name]) ?? [],
             'currentOrganisationId' => $currentOrganisationId,
             'workspaceBranding' => $workspaceBranding,
-            'flash' => ['success' => $request->session()->get('success'), 'invitation_url' => $request->session()->get('invitation_url')],
+            'flash' => ['success' => $request->session()->get('success'), 'invitation_url' => $request->session()->get('invitation_url'), 'subscription_notice' => $request->session()->get('subscription_notice')],
             'quote' => ['message' => trim($message), 'author' => trim($author)],
             'auth' => [
                 'user' => $user,

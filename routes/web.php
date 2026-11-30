@@ -11,6 +11,7 @@ Route::get('/site.webmanifest', WebManifestController::class)->name('manifest');
 
 Route::get('/', fn () => redirect()->route(auth()->check() ? 'dashboard' : 'login'))->name('home');
 Route::get('/invitations/{token}', [OrganisationController::class, 'invitation'])->where('token', '[A-Za-z0-9]{64}')->middleware('throttle:30,1');
+Route::patch('/organisations/{organisation}/subscription-settings', [OrganisationController::class, 'updateSubscriptionSettings'])->middleware(['auth', 'verified'])->name('organisations.subscription-settings');
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/notifications/{notification}/open', [NotificationController::class, 'open'])->name('notifications.open');
     Route::post('/notifications/read-all', [NotificationController::class, 'readAll'])->name('notifications.read-all');

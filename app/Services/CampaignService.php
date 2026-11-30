@@ -100,7 +100,7 @@ class CampaignService
             }$identity = SendingIdentity::where('organisation_id', $c->organisation_id)->findOrFail($c->sending_identity_id);
             $o = Organisation::findOrFail($c->organisation_id);
             $c->snapshot = ['subject' => $c->subject, 'preview_text' => $c->preview_text, 'html' => app(EmailContentService::class)->clean($c->html), 'text_body' => $c->text_body, 'sender_name' => $identity->name, 'sender_email' => $identity->email, 'reply_to' => $c->reply_to ?: $identity->reply_to, 'sender_address' => $o->postal_address, 'provider' => $c->delivery_mode === 'simulation' ? 'simulation' : 'sendgrid', 'delivery_mode' => $c->delivery_mode ?? 'simulation', 'open_tracking' => (bool) $c->open_tracking, 'click_tracking' => (bool) $c->click_tracking, 'unsubscribe_base' => rtrim(config('app.url'), '/'), 'notification_user_ids' => array_values(array_unique(array_filter([$c->created_by, auth()->id()])))];
-            $suppressed = app(AudienceService::class)->query($c->organisation_id, $c->audience_type, $c->audience_id)->whereExists(fn ($q) => $q->selectRaw('1')->from('suppressions')->whereColumn('suppressions.organisation_id', 'contacts.organisation_id')->whereColumn('suppressions.email', 'contacts.email'))->count();
+            $suppressed = app(AudienceService::class)->suppressedQuery($c->organisation_id, $c->audience_type, $c->audience_id)->count();
             $snapshot = $c->snapshot;
             if ($snapshot['provider'] === 'sendgrid') {
                 $snapshot['sendgrid_credential'] = $o->sendGridCredentialFingerprint();

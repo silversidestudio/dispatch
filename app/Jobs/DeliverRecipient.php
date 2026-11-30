@@ -53,7 +53,7 @@ class DeliverRecipient implements ShouldQueue
                 return;
             }
             $contact = Contact::where('organisation_id', $c->organisation_id)->whereKey($r->contact_id)->lockForUpdate()->first();
-            if (! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligible($contact)) {
+            if (! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligibleForAudience($contact, $c->audience_type, $c->audience_id, $c->snapshot['audience']['rules'] ?? null)) {
                 $r->update(['status' => 'suppressed']);
                 $service->event($r, 'suppressed', 'suppressed-'.$r->id);
 
