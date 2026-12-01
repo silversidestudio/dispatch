@@ -84,7 +84,7 @@ fi
 # Modern npm versions require explicit approval for dependency lifecycle
 # scripts. esbuild's locked install script validates its platform binary;
 # approve only that package and keep all other install scripts blocked.
-npm ci --no-audit --no-fund --allow-scripts=esbuild
+npm ci --no-audit --no-fund
 npm run build
 
 if [[ ! -f "$APP_DIR/public/build/manifest.json" ]]; then
