@@ -250,7 +250,7 @@ it('ignores tracking events disabled in the immutable campaign snapshot', functi
 it('suppresses complaints hard bounces and provider unsubscribes', function (string $type, string $reason) {
     [$u,$o,$c,$r] = sgFixture();
     $a = sgAttempt($r);
-    ingestSg(sgEvent($a, $type, ['type' => 'bounce']));
+    ingestSg(sgEvent($a, $type, ['type' => 'bounce', ...($type === 'bounce' ? ['response' => '550 5.1.1 mailbox does not exist'] : [])]));
     $this->assertDatabaseHas('suppressions', ['organisation_id' => $o->id, 'email' => $r->email, 'reason' => $reason]);
 })->with([['spamreport', 'complaint'], ['bounce', 'hard_bounce'], ['unsubscribe', 'unsubscribed']]);
 it('processes signed one click POST without a session while GET is harmless', function () {

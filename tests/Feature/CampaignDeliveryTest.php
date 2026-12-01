@@ -36,6 +36,7 @@ function preparedCampaign(): array
 it('requires valid preflight and transitions then freezes content and snapshots eligible recipients', function () {
     Queue::fake();
     [$u,$o,$c] = preparedCampaign();
+    $u->forceFill(['is_platform_admin' => true])->save();
     $this->actingAs($u);
     $base = "/organisations/$o->id/campaigns/$c->id";
     $this->post($base.'/schedule')->assertSessionHasErrors('campaign');

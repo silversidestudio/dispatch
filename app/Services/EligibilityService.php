@@ -123,9 +123,9 @@ class EligibilityService
         });
     }
 
-    public function suppress(Contact $c, string $reason, string $evidence = ''): void
+    public function suppress(Contact $c, string $reason, string $evidence = '', ?string $biFeedbackType = null): bool
     {
-        DB::transaction(function () use ($c, $reason, $evidence) {
+        return DB::transaction(function () use ($c, $reason, $evidence, $biFeedbackType) {
             $c = Contact::whereKey($c->id)->lockForUpdate()->firstOrFail();
             $s = Suppression::firstOrCreate(['organisation_id' => $c->organisation_id, 'email' => $c->email], ['reason' => $reason, 'evidence' => $evidence]);
             $changed = $s->wasRecentlyCreated || $c->eligibility !== $s->reason;
@@ -133,6 +133,11 @@ class EligibilityService
             if ($changed) {
                 AuditLog::record('contact.suppressed', $c->organisation_id, ['contact_id' => $c->id, 'reason' => $reason]);
             }
+            if ($biFeedbackType !== null) {
+                app(BiFeedbackOutboxService::class)->enqueue($c->organisation_id, $c->email, $biFeedbackType, now());
+            }
+
+            return $s->wasRecentlyCreated;
         });
     }
 }

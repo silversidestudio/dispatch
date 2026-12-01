@@ -19,6 +19,7 @@ export default function Editor({
     templates,
     defaultEmail,
     canUseSimulation,
+    canUseSmtp,
 }: {
     company: Company;
     campaign: Campaign | null;
@@ -28,6 +29,7 @@ export default function Editor({
     templates: Template[];
     defaultEmail: { html: string; text_body: string };
     canUseSimulation: boolean;
+    canUseSmtp: boolean;
 }) {
     const f = useForm({
         delivery_mode: campaign?.delivery_mode ?? 'sendgrid_live',
@@ -90,13 +92,14 @@ export default function Editor({
                 </Panel>
                 <Panel
                     title="Sending and tracking"
-                    description={canUseSimulation ? 'Choose a test or live send. Tracking is optional and remains off unless your organisation has approved it.' : 'Campaigns use the connected SendGrid account. Tracking remains off unless your organisation has approved it.'}
+                    description={canUseSimulation ? 'Choose a test or enabled live service. Tracking is optional and remains off unless your organisation has approved it.' : 'Choose an enabled live service. Tracking remains off unless your organisation has approved it.'}
                 >
-                    {canUseSimulation ? (
+                    {canUseSimulation || canUseSmtp ? (
                         <Select label="Delivery mode" value={f.data.delivery_mode} change={(v) => f.setData('delivery_mode', v)}>
                             <option value="sendgrid_live">Send with SendGrid</option>
-                            <option value="simulation">Simulation · stays in {appName}</option>
-                            <option value="sendgrid_sandbox">SendGrid test · no email delivered</option>
+                            {canUseSmtp && <option value="smtp_live">Send with SMTP</option>}
+                            {canUseSimulation && <option value="simulation">Simulation · stays in {appName}</option>}
+                            {canUseSimulation && <option value="sendgrid_sandbox">SendGrid test · no email delivered</option>}
                         </Select>
                     ) : (
                         <p className="text-sm font-medium">Send with SendGrid</p>

@@ -122,8 +122,14 @@ class ContactController extends Controller
     {
         Gate::authorize('manageCampaigns', $organisation);
         abort_unless($contact->organisation_id === $organisation->id, 404);
-        $d = $r->validate(['reason' => 'required|in:unsubscribed,suppressed,hard_bounce,complaint,administratively_blocked', 'evidence' => 'required|string|max:4000']);
-        app(EligibilityService::class)->suppress($contact, $d['reason'], $d['evidence']);
+        $d = $r->validate(['reason' => 'required|in:unsubscribed,objection,suppressed,hard_bounce,complaint,administratively_blocked', 'evidence' => 'required|string|max:4000']);
+        $feedbackType = match ($d['reason']) {
+            'unsubscribed' => 'unsubscribe',
+            'objection' => 'objection',
+            'complaint' => 'complaint',
+            default => null,
+        };
+        app(EligibilityService::class)->suppress($contact, $d['reason'], $d['evidence'], $feedbackType);
 
         return back()->with('success', 'Suppression recorded.');
     }

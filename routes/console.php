@@ -9,6 +9,13 @@ use App\Models\DeliveryEvent;
 use App\Models\MailingListSubscription;
 use App\Models\User;
 use App\Models\WebhookBatch;
+use App\Models\BiFeedbackOutbox;
+use App\Models\BiDeliveryOutbox;
+use App\Models\Organisation;
+use App\Services\BiIntegrationAccess;
+use App\Jobs\SendBiSuppressionFeedback;
+use App\Jobs\SendBiDeliveryFeedback;
+use App\Jobs\SyncBiChangeFeed;
 use App\Services\SendGridSubmissionService;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -91,6 +98,28 @@ Artisan::command('dispatch:prune-subscription-requests', function () {
     $this->info("Removed $deleted expired, unconfirmed subscription requests.");
 })->purpose('Remove expired unconfirmed public subscription requests after 30 days');
 Schedule::command('dispatch:prune-subscription-requests')->daily();
+
+Artisan::command('dispatch:bi-sync', function () {
+    $ids = array_map('intval', config('dispatch.bi.organisation_ids', []));
+    $queued = 0;
+    foreach (Organisation::whereIn('id', $ids)->get() as $organisation) {
+        if (app(BiIntegrationAccess::class)->allows($organisation->id)) {
+            SyncBiChangeFeed::dispatch($organisation->id);
+            $queued++;
+        }
+    }
+    $this->info("Queued BI change-feed sync for $queued authorised workspace(s).");
+})->purpose('Queue change-feed sync only for explicitly enabled BI workspaces');
+Schedule::command('dispatch:bi-sync')->everyFiveMinutes()->withoutOverlapping();
+
+Artisan::command('dispatch:bi-feedback-retry', function () {
+    $ids = array_map('intval', config('dispatch.bi.organisation_ids', []));
+    $queued = 0;
+    BiFeedbackOutbox::whereIn('organisation_id', $ids)->where('status', 'pending')->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))->limit(200)->pluck('id')->each(function ($id) use (&$queued) { SendBiSuppressionFeedback::dispatch($id); $queued++; });
+    BiDeliveryOutbox::whereIn('organisation_id', $ids)->where('status', 'pending')->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))->limit(200)->pluck('id')->each(function ($id) use (&$queued) { SendBiDeliveryFeedback::dispatch($id); $queued++; });
+    $this->info("Queued $queued pending BI feedback item(s).");
+})->purpose('Retry pending BI feedback without exposing stored event payloads');
+Schedule::command('dispatch:bi-feedback-retry')->everyFiveMinutes()->withoutOverlapping();
 
 Artisan::command('dispatch:launch-check', function () {
     $checks = [

@@ -60,7 +60,11 @@ class WebhookService
     {
         $messageId = substr((string) ($event['sg_message_id'] ?? ''), 0, 255);
 
-        return ['event_id' => substr((string) ($event['sg_event_id'] ?? ''), 0, 255), 'correlation' => substr((string) ($event['dispatch_attempt'] ?? ''), 0, 64), 'type' => ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'blocked' ? 'blocked' : substr((string) ($event['event'] ?? 'unknown'), 0, 40), 'timestamp' => (int) ($event['timestamp'] ?? 0), 'provider_message_id' => $messageId, 'email_hash' => isset($event['email']) ? hash('sha256', strtolower(trim((string) $event['email']))) : null, 'http_response_code' => preg_match('/^[245][0-9]{2}/', (string) ($event['response'] ?? $event['status'] ?? ''), $m) ? $m[0] : null, 'bounce_type' => in_array($event['type'] ?? '', ['bounce', 'blocked']) ? $event['type'] : null, 'url' => $this->safeUrl(isset($event['url']) ? (string) $event['url'] : null)];
+        $responseCode = preg_match('/^[245][0-9]{2}/', (string) ($event['response'] ?? ''), $m) ? $m[0] : null;
+        $smtpStatus = (string) ($event['status'] ?? '');
+        $permanent = ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'bounce' && (($responseCode && str_starts_with($responseCode, '5')) || preg_match('/^5\./', $smtpStatus));
+
+        return ['event_id' => substr((string) ($event['sg_event_id'] ?? ''), 0, 255), 'correlation' => substr((string) ($event['dispatch_attempt'] ?? ''), 0, 64), 'type' => ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'blocked' ? 'blocked' : substr((string) ($event['event'] ?? 'unknown'), 0, 40), 'timestamp' => (int) ($event['timestamp'] ?? 0), 'provider_message_id' => $messageId, 'email_hash' => isset($event['email']) ? hash('sha256', strtolower(trim((string) $event['email']))) : null, 'http_response_code' => $responseCode, 'bounce_type' => in_array($event['type'] ?? '', ['bounce', 'blocked']) ? $event['type'] : null, 'permanent_failure' => $permanent, 'url' => $this->safeUrl(isset($event['url']) ? (string) $event['url'] : null)];
     }
 
     public function ingest(array $e): void
@@ -103,7 +107,7 @@ class WebhookService
                 return;
             }
             $when = $e['timestamp'] > 0 && $e['timestamp'] <= time() + 300 ? Carbon::createFromTimestampUTC($e['timestamp']) : now();
-            DeliveryEvent::create(['organisation_id' => $r->organisation_id, 'campaign_id' => $c->id, 'campaign_recipient_id' => $r->id, 'delivery_attempt_id' => $a->id, 'type' => $type, 'provider' => 'sendgrid', 'simulated' => false, 'event_key' => 'sg-event-'.$key, 'occurred_at' => $when, 'provider_message_id' => $e['provider_message_id'], 'url' => $e['url'], 'metadata' => ['smtp_code' => $e['http_response_code'], 'bounce_type' => $e['bounce_type']]]);
+            $deliveryEvent = DeliveryEvent::create(['organisation_id' => $r->organisation_id, 'campaign_id' => $c->id, 'campaign_recipient_id' => $r->id, 'delivery_attempt_id' => $a->id, 'type' => $type, 'provider' => 'sendgrid', 'simulated' => false, 'event_key' => 'sg-event-'.$key, 'occurred_at' => $when, 'provider_message_id' => $e['provider_message_id'], 'url' => $e['url'], 'metadata' => ['smtp_code' => $e['http_response_code'], 'bounce_type' => $e['bounce_type']]]);
             if ($a->outcome !== 'accepted') {
                 $a->update(['outcome' => 'accepted', 'finished_at' => now(), 'provider_message_id' => $e['provider_message_id'], 'diagnostic_code' => 'confirmed_by_signed_event']);
                 $r->update(['status' => 'accepted', 'provider_message_id' => $e['provider_message_id']]);
@@ -116,15 +120,32 @@ class WebhookService
             $r->last_provider_event_at = max($when->toDateTimeString(), (string) $r->last_provider_event_at);
             $r->save();
             $reason = match ($type) {
-                'spamreport' => 'complaint','unsubscribe','group_unsubscribe' => 'unsubscribed','bounce' => ($e['bounce_type'] === 'blocked' ? null : 'hard_bounce'),default => null
+                'spamreport' => 'complaint','unsubscribe','group_unsubscribe' => 'unsubscribed','bounce' => (($e['permanent_failure'] ?? false) === true ? 'hard_bounce' : null),default => null
             };
             if ($reason) {
-                $contact = Contact::where('organisation_id', $r->organisation_id)->where('email', $r->email)->find($r->contact_id);
+                $feedbackType = match ($type) {
+                    'spamreport' => 'complaint',
+                    'unsubscribe', 'group_unsubscribe' => 'unsubscribe',
+                    default => null,
+                };
+                $contact = $r->contact_id ? Contact::where('organisation_id', $r->organisation_id)->where('email', $r->email)->find($r->contact_id) : null;
                 if ($contact) {
-                    app(EligibilityService::class)->suppress($contact, $reason, 'Verified SendGrid feedback.');
+                    app(EligibilityService::class)->suppress($contact, $reason, 'Verified SendGrid feedback.', $feedbackType);
                 } else {
-                    Suppression::firstOrCreate(['organisation_id' => $r->organisation_id, 'email' => $r->email], ['reason' => $reason, 'evidence' => 'Verified SendGrid feedback for snapshotted address.']);
+                    Suppression::firstOrCreate(['organisation_id' => $r->organisation_id, 'email' => strtolower(trim($r->email))], ['reason' => $reason, 'evidence' => 'Verified SendGrid feedback for snapshotted address.']);
+                    if ($feedbackType) app(BiFeedbackOutboxService::class)->enqueue($r->organisation_id, $r->email, $feedbackType, $when);
                 }
+            }
+            $classification = match ($type) {
+                'processed' => 'processed',
+                'delivered' => 'delivered',
+                'deferred' => 'temporary_failure',
+                'bounce' => ($e['permanent_failure'] ?? false) === true ? 'permanent_recipient_failure' : 'temporary_failure',
+                'blocked', 'dropped' => 'sender_policy_rejection',
+                default => null,
+            };
+            if (($c->snapshot['audience']['type'] ?? null) === 'bi_list' && $classification) {
+                app(BiDeliveryFeedbackService::class)->enqueue($deliveryEvent, $r, $c, $classification);
             }
         });
     }

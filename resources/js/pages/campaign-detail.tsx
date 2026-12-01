@@ -22,6 +22,10 @@ export default function Detail({
     historyPerPage,
     canManage,
     canUseSimulation,
+    canUseSmtp,
+    canUseBi,
+    biImport,
+    biOps,
 }: {
     company: Company;
     campaign: Campaign;
@@ -45,23 +49,45 @@ export default function Detail({
     historyPerPage: number;
     canManage: boolean;
     canUseSimulation: boolean;
+    canUseSmtp: boolean;
+    canUseBi: boolean;
+    biImport: null | { id: number; list_name: string | null; status: string; eligibility_status: string; imported_count: number; duplicate_count: number; page_count: number; error_code: string | null };
+    biOps: null | { held_recipients: number; suppression_feedback_waiting: number; delivery_feedback_waiting: number; last_sync_at: string | null };
 }) {
     const mode = campaign.delivery_mode;
-    const deliveryLabel = mode === 'sendgrid_live' ? 'Live SendGrid' : canUseSimulation ? (mode === 'sendgrid_sandbox' ? 'SendGrid test' : 'Simulation') : 'Campaign activity';
+    const deliveryLabel = mode === 'sendgrid_live' ? 'Live SendGrid' : mode === 'smtp_live' ? 'Live SMTP' : canUseSimulation ? (mode === 'sendgrid_sandbox' ? 'SendGrid test' : 'Simulation') : 'Campaign activity';
     const { errors, name: appName } = usePage<SharedData>().props;
     const deliveryNotice =
         mode === 'sendgrid_live'
             ? 'This campaign will send to eligible recipients after you confirm the schedule.'
+            : mode === 'smtp_live'
+              ? 'This campaign will send through the configured SMTP relay after you confirm the schedule.'
             : !canUseSimulation
               ? 'Review the campaign status and recorded activity below.'
               : mode === 'sendgrid_sandbox'
               ? 'SendGrid checks the request. No email is delivered to the recipient.'
               : `The campaign runs inside ${appName}. No email is sent.`;
     const base = `/organisations/${company.id}/campaigns/${campaign.id}`;
-    const canManageCampaign = canManage && !campaign.archived_at && (canUseSimulation || mode === 'sendgrid_live');
+    const canManageCampaign = canManage && !campaign.archived_at && (canUseSimulation || mode === 'sendgrid_live' || (mode === 'smtp_live' && canUseSmtp));
     const f = useForm({ scheduled_at: '', confirmation: '' });
-    const test = useForm({ email: '', mode: canUseSimulation ? 'simulation' : 'sendgrid_live', confirmation: 'PREPARE' });
+    const test = useForm({ email: '', mode: canUseSimulation ? 'simulation' : mode === 'smtp_live' && canUseSmtp ? 'smtp_live' : 'sendgrid_live', confirmation: 'PREPARE' });
     const [link, setLink] = useState('');
+    const [biLists, setBiLists] = useState<{ id: string; name: string; description: string; count: number }[]>([]);
+    const [biListsLoading, setBiListsLoading] = useState(false);
+    const [biListsError, setBiListsError] = useState('');
+    const biImportForm = useForm({ list_id: '' });
+    useEffect(() => {
+        if (!canUseBi || campaign.status !== 'draft' || campaign.snapshot) return;
+        setBiListsLoading(true);
+        fetch(`/organisations/${company.id}/bi/lists`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
+            .then(async (response) => {
+                if (!response.ok) throw new Error('The business data service is unavailable.');
+                return response.json();
+            })
+            .then((payload) => setBiLists(payload.lists ?? []))
+            .catch((error: Error) => setBiListsError(error.message))
+            .finally(() => setBiListsLoading(false));
+    }, [canUseBi, campaign.status, campaign.snapshot, company.id]);
     const changePageSize = (panel: 'events' | 'history', value: string) => {
         router.get(
             base,
@@ -80,6 +106,11 @@ export default function Detail({
         const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'recipients', 'events', 'history'] }), 2500);
         return () => clearInterval(t);
     }, [campaign.status]);
+    useEffect(() => {
+        if (!canUseBi || !biImport || biImport.status === 'completed' && biImport.eligibility_status === 'complete' || biImport.status === 'failed' || biImport.eligibility_status === 'failed') return;
+        const timer = setInterval(() => router.reload({ only: ['biImport', 'biOps'] }), 3000);
+        return () => clearInterval(timer);
+    }, [canUseBi, biImport]);
     return (
         <Workspace
             title={campaign.name}
@@ -122,6 +153,34 @@ export default function Detail({
             }
         >
             <Errors errors={errors as Record<string, string>} />
+            {canUseBi && canManage && campaign.status === 'draft' && !campaign.snapshot && (
+                <Panel title="Business Intelligence audience" description="Choose an approved BI list. Dispatch saves a campaign snapshot and checks each address before sending.">
+                    {biImport ? (
+                        <div className="space-y-1 text-sm" role="status">
+                            <p className="font-medium">{biImport.list_name ?? 'Selected BI list'} · {biImport.status.replaceAll('_', ' ')}</p>
+                            <p className="text-muted-foreground">{biImport.imported_count} imported · {biImport.duplicate_count} duplicate addresses skipped · eligibility {biImport.eligibility_status.replaceAll('_', ' ')}</p>
+                            {biImport.error_code && <p className="text-destructive">Import check needs attention ({biImport.error_code}).</p>}
+                            {biOps && <div className="text-muted-foreground mt-3 grid gap-1 border-t pt-3 sm:grid-cols-2">
+                                <p>Held until BI confirms: {biOps.held_recipients}</p>
+                                <p>Feedback awaiting review or retry: {biOps.suppression_feedback_waiting + biOps.delivery_feedback_waiting}</p>
+                                <p>Last successful BI sync: {biOps.last_sync_at ? new Date(biOps.last_sync_at).toLocaleString() : 'Not yet synced'}</p>
+                            </div>}
+                        </div>
+                    ) : (
+                        <form className="flex flex-col gap-3 sm:flex-row sm:items-end" onSubmit={(event) => { event.preventDefault(); biImportForm.post(`${base}/bi-imports`); }}>
+                            <div className="min-w-0 flex-1">
+                                <Select label="Approved BI list" value={biImportForm.data.list_id} change={(value) => biImportForm.setData('list_id', value)}>
+                                    <option value="">Choose a list</option>
+                                    {biLists.map((list) => <option key={list.id} value={list.id}>{list.name} · {list.count.toLocaleString()} contacts</option>)}
+                                </Select>
+                                {biListsLoading && <p className="text-muted-foreground mt-1 text-xs">Loading approved lists…</p>}
+                                {biListsError && <p className="text-destructive mt-1 text-xs">{biListsError}</p>}
+                            </div>
+                            <Button disabled={!biImportForm.data.list_id || biImportForm.processing || biListsLoading}>Import list</Button>
+                        </form>
+                    )}
+                </Panel>
+            )}
             {campaign.status === 'scheduled' && campaign.scheduled_at && (
                 <div className="mb-5 flex items-start gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 p-4" role="status">
                     <CalendarClock aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-sky-700 dark:text-sky-300" />
@@ -170,6 +229,12 @@ export default function Detail({
                                 <option value="simulation">Simulation</option>
                                 <option value="sendgrid_sandbox">SendGrid test · no email delivered</option>
                                 <option value="sendgrid_live">SendGrid live · email delivered</option>
+                                {canUseSmtp && <option value="smtp_live">SMTP live email</option>}
+                            </Select>
+                        ) : canUseSmtp ? (
+                            <Select label="Test mode" value={test.data.mode} change={(v) => test.setData('mode', v)}>
+                                <option value="sendgrid_live">SendGrid live email</option>
+                                <option value="smtp_live">SMTP live email</option>
                             </Select>
                         ) : (
                             <p className="pb-2 text-sm font-medium">Live SendGrid email</p>
@@ -225,8 +290,8 @@ export default function Detail({
                 {mode === 'sendgrid_live' && preflight.pilot?.enabled && (
                     <p className="bg-muted/40 mt-4 rounded-lg border p-3 text-xs">
                         {preflight.pilot.recipient_allowlist_enabled
-                            ? `Live sending is limited to approved test recipients, with a maximum of ${preflight.pilot.daily_limit} SendGrid submission attempts per day across the platform.`
-                            : `Live sending is available to eligible, unsuppressed contacts in this workspace, with a maximum of ${preflight.pilot.daily_limit} SendGrid submission attempts per day across the platform.`}
+                            ? `Live sending is limited to approved test recipients, with a maximum of ${preflight.pilot.daily_limit} submission attempts per day across the platform.`
+                            : `Live sending is available to eligible, unsuppressed contacts in this workspace, with a maximum of ${preflight.pilot.daily_limit} submission attempts per day across the platform.`}
                     </p>
                 )}
             </Panel>
@@ -396,7 +461,7 @@ export default function Detail({
                         <p className="border-b py-3 text-sm" key={e.id}>
                             {e.type === 'sandbox_validated'
                                 ? 'Sandbox validated — no email sent'
-                                : `${mode === 'sendgrid_sandbox' ? 'Sandbox' : e.simulated ? 'Simulated' : 'SendGrid'} ${e.type.replaceAll('_', ' ')}`}
+                                : `${mode === 'sendgrid_sandbox' ? 'Sandbox' : e.simulated ? 'Simulated' : mode === 'smtp_live' ? 'SMTP' : 'SendGrid'} ${e.type.replaceAll('_', ' ')}`}
                             {' · '}
                             {new Date(e.created_at).toLocaleString()}
                         </p>

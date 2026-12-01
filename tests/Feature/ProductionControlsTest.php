@@ -135,10 +135,11 @@ it('fails production requests closed for debug HTTP or insecure cookies', functi
     $this->get('https://example.test/login')->assertOk()->assertHeader('Strict-Transport-Security', 'max-age=31536000')->assertHeader('Referrer-Policy', 'same-origin');
 });
 
-it('prepares only an eligible tenant-scoped single-recipient simulation or sandbox test without submission', function () {
+it('prepares tenant-scoped single-recipient test drafts without submitting any messages', function () {
     Queue::fake();
     Http::preventStrayRequests();
     [$u, $o, $c] = preparedCampaign();
+    $u->forceFill(['is_platform_admin' => true])->save();
     $base = "/organisations/$o->id/campaigns/$c->id/prepare-test";
     $this->actingAs($u)->post($base, ['email' => 'success@example.test', 'mode' => 'simulation', 'confirmation' => 'PREPARE'])->assertRedirect();
     $copy = Campaign::where('organisation_id', $o->id)->latest('id')->first();
@@ -150,7 +151,12 @@ it('prepares only an eligible tenant-scoped single-recipient simulation or sandb
     expect(MailingList::findOrFail($copy->audience_id)->contacts()->pluck('email')->all())->toBe(['success@example.test']);
     $this->post($base, ['email' => 'success@example.test', 'mode' => 'sendgrid_sandbox', 'confirmation' => 'PREPARE'])->assertRedirect();
     expect(Campaign::where('organisation_id', $o->id)->latest('id')->value('delivery_mode'))->toBe('sendgrid_sandbox');
-    $this->post($base, ['email' => 'success@example.test', 'mode' => 'sendgrid_live', 'confirmation' => 'PREPARE'])->assertSessionHasErrors('mode');
+    $this->post($base, ['email' => 'success@example.test', 'mode' => 'sendgrid_live', 'confirmation' => 'PREPARE'])->assertRedirect();
+    $liveTest = Campaign::where('organisation_id', $o->id)->latest('id')->first();
+    expect($liveTest->delivery_mode)->toBe('sendgrid_live')
+        ->and($liveTest->status)->toBe('draft')
+        ->and($liveTest->snapshot)->toBeNull()
+        ->and($liveTest->live_authorised_at)->toBeNull();
     $this->post($base, ['email' => 'outside@example.test', 'mode' => 'simulation', 'confirmation' => 'PREPARE'])->assertSessionHasErrors('email');
     Http::assertNothingSent();
     Queue::assertNothingPushed();

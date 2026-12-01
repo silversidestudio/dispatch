@@ -12,7 +12,7 @@ class UnsubscribeController extends Controller
     public function show(Request $r, string $token)
     {
         try {
-            app(UnsubscribeService::class)->contact($token);
+            app(UnsubscribeService::class)->validateToken($token);
         } catch (\Throwable) {
             abort(404);
         }
