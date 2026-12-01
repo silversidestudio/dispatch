@@ -64,7 +64,7 @@ return new class extends Migration
         $this->ensureIndex('mailing_lists', ['subscription_token'], true, 'mailing_lists_subscription_token_unique');
         $this->ensureIndex('mailing_list_subscriptions', ['confirmation_token_hash'], false, 'mailing_list_subscriptions_confirmation_token_hash_index');
         $this->ensureIndex('mailing_list_subscriptions', ['organisation_id', 'mailing_list_id', 'email'], true, 'list_subscription_unique_address');
-        $this->ensureIndex('mailing_list_subscriptions', ['organisation_id', 'mailing_list_id', 'status'], false, 'mailing_list_subscriptions_organisation_id_mailing_list_id_status_index');
+        $this->ensureIndex('mailing_list_subscriptions', ['organisation_id', 'mailing_list_id', 'status'], false, 'mlsubs_org_list_status_idx');
         $this->ensureForeignKey('mailing_list_subscriptions', 'organisation_id', 'organisations', 'cascade');
         $this->ensureForeignKey('mailing_list_subscriptions', 'mailing_list_id', 'mailing_lists', 'cascade');
     }

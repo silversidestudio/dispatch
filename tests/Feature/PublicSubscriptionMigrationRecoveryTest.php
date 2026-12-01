@@ -42,14 +42,14 @@ class PublicSubscriptionMigrationRecoveryTest extends TestCase
 
         Schema::table('mailing_list_subscriptions', function (Blueprint $table) {
             $table->dropIndex('mailing_list_subscriptions_confirmation_token_hash_index');
-            $table->dropIndex('mailing_list_subscriptions_organisation_id_mailing_list_id_status_index');
+            $table->dropIndex('mlsubs_org_list_status_idx');
         });
 
         $migration = require database_path('migrations/2026_11_27_000001_add_public_list_subscriptions.php');
         $migration->up();
 
         $this->assertTrue(Schema::hasIndex('mailing_list_subscriptions', 'mailing_list_subscriptions_confirmation_token_hash_index'));
-        $this->assertTrue(Schema::hasIndex('mailing_list_subscriptions', 'mailing_list_subscriptions_organisation_id_mailing_list_id_status_index'));
+        $this->assertTrue(Schema::hasIndex('mailing_list_subscriptions', 'mlsubs_org_list_status_idx'));
         $this->assertDatabaseHas('mailing_list_subscriptions', [
             'organisation_id' => $organisationId,
             'mailing_list_id' => $mailingListId,
