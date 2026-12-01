@@ -33,6 +33,17 @@ function preparedCampaign(): array
 
     return [$u, $o, $c];
 }
+it('uses a configurable per-campaign eligible recipient limit', function () {
+    [$u, $o, $campaign] = preparedCampaign();
+
+    config(['dispatch.max_recipients' => 2]);
+    expect(implode(' ', app(CampaignService::class)->preflight($campaign)['errors']))
+        ->toContain('campaign limit of 2 eligible recipients');
+
+    config(['dispatch.max_recipients' => 3]);
+    expect(implode(' ', app(CampaignService::class)->preflight($campaign)['errors']))
+        ->not->toContain('campaign limit of 3 eligible recipients');
+});
 it('requires valid preflight and transitions then freezes content and snapshots eligible recipients', function () {
     Queue::fake();
     [$u,$o,$c] = preparedCampaign();

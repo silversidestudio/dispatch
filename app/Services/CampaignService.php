@@ -57,8 +57,9 @@ class CampaignService
         }
         if ($eligible === 0) {
             $errors[] = 'No contacts in this audience are currently eligible. Review contact eligibility or choose another audience.';
-        }if ($eligible > config('dispatch.max_recipients')) {
-            $errors[] = 'This audience is over the 10,000-contact limit. Narrow the audience before scheduling.';
+        }$recipientLimit = max(1, (int) config('dispatch.max_recipients', 10000));
+        if ($eligible > $recipientLimit) {
+            $errors[] = "This audience exceeds the campaign limit of {$recipientLimit} eligible recipients. Reduce the audience or ask your administrator to raise the limit.";
         }
 
         return ['pilot' => ['enabled' => $pilot->enabled(), 'recipient_allowlist_enabled' => $pilot->recipientAllowlistEnabled(), 'daily_limit' => (int) config('dispatch.pilot.daily_limit')], 'errors' => $errors, 'total' => $all, 'eligible' => $eligible, 'excluded' => $all - $eligible, 'provider' => $c->delivery_mode ?? 'simulation', 'sender_name' => $c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing', 'sender_email' => $c->snapshot['sender_email'] ?? $identity?->email ?? 'preview@example.test', 'sender' => ($c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing').' <'.($c->snapshot['sender_email'] ?? $identity?->email ?? 'missing').'>', 'tracking' => ['open' => (bool) ($c->snapshot['open_tracking'] ?? $c->open_tracking), 'click' => (bool) ($c->snapshot['click_tracking'] ?? $c->click_tracking)], 'postal_address' => $c->snapshot['sender_address'] ?? $o->postal_address];

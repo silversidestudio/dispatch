@@ -2,7 +2,7 @@
 
 return [
     'provider' => env('DISPATCH_DELIVERY_PROVIDER', 'simulation'),
-    'max_recipients' => 10000, 'retry_seconds' => 30,
+    'max_recipients' => max(1, (int) env('DISPATCH_MAX_CAMPAIGN_RECIPIENTS', 10000)), 'retry_seconds' => 30,
     'import_max_rows' => (int) env('DISPATCH_IMPORT_MAX_ROWS', env('DISPATCH_CONTACT_IMPORT_MAX_ROWS', 25000)),
     'contact_import' => ['chunk_size' => 250],
     'suppression_import' => ['chunk_size' => 250],

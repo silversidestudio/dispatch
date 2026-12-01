@@ -10,7 +10,7 @@ Only drafts without a snapshot can be edited. Duplicate creates a new draft with
 
 ## Pre-flight
 
-Required: active company, company postal address, tenant-owned sender identity, non-empty subject/HTML/plain text, sender-address footer placeholder, unsubscribe placeholder in both bodies, a valid tenant-owned list/segment and at least one eligible contact. A 10,000-recipient simulation cap applies. Unknown eligibility, suppression and archived contacts are excluded. Simulation remains the default; SendGrid sandbox/live use separate explicit modes and the Phase 1C gates below. A successful simulation never verifies a sender.
+Required: active company, company postal address, tenant-owned sender identity, non-empty subject/HTML/plain text, sender-address footer placeholder, unsubscribe placeholder in both bodies, a valid tenant-owned list/segment and at least one eligible contact. Campaigns are limited to `DISPATCH_MAX_CAMPAIGN_RECIPIENTS` eligible recipients per send (10,000 by default); this setting does not change provider rate limits or account quotas. Unknown eligibility, suppression and archived contacts are excluded. Simulation remains the default; SendGrid sandbox/live use separate explicit modes and the Phase 1C gates below. A successful simulation never verifies a sender.
 
 ## Snapshot and scheduling
 
