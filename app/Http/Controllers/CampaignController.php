@@ -169,9 +169,11 @@ class CampaignController extends Controller
         $eventsPerPage = (int) ($filters['events_per_page'] ?? 10);
         $historyPerPage = (int) ($filters['history_per_page'] ?? 10);
         $stats = $this->stats($campaign);
-        if (($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) !== 'simulation') {
-            $stats = ['original_audience' => $campaign->audience_count, 'eligible_recipients' => $stats['eligible_at_snapshot'], 'excluded' => $campaign->excluded_count, 'provider_attempts' => $stats['simulated_attempts'], 'api_acceptances' => $stats['api_acceptances'], 'uncertain' => $stats['uncertain'], 'sandbox_validated' => $stats['sandbox_validated']];
-        }
+        $processingStartedAt = AuditLog::where('organisation_id', $organisation->id)
+            ->where('action', 'campaign.processing')
+            ->where('metadata->campaign_id', $campaign->id)
+            ->oldest('created_at')
+            ->value('created_at');
 
         $canUseBi = app(BiIntegrationAccess::class)->allows($organisation->id);
         $biOps = $canUseBi ? [
@@ -186,6 +188,7 @@ class CampaignController extends Controller
             'campaign' => $campaign,
             'preflight' => app(CampaignService::class)->preflight($campaign),
             'stats' => $stats,
+            'processingStartedAt' => $processingStartedAt,
             'recipients' => $campaign->recipients()->orderBy('id')->paginate(25)->withQueryString(),
             'events' => DeliveryEvent::where('organisation_id', $organisation->id)->where('campaign_id', $campaign->id)->latest('id')->paginate($eventsPerPage, ['*'], 'events_page')->withQueryString(),
             'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->campaign_id', $campaign->id)->orderByDesc('id')->paginate($historyPerPage, ['*'], 'history_page')->withQueryString(),
@@ -207,6 +210,13 @@ class CampaignController extends Controller
             ->whereIn('campaign_recipient_id', $c->recipients()->select('id'))
             ->selectRaw('COUNT(*) as attempts, SUM(CASE WHEN number > 1 THEN 1 ELSE 0 END) as retries')
             ->first();
+        $providerEvents = DeliveryEvent::where('organisation_id', $c->organisation_id)
+            ->where('campaign_id', $c->id)
+            ->whereIn('provider', ['sendgrid', 'smtp'])
+            ->where('simulated', false)
+            ->selectRaw('type, COUNT(DISTINCT campaign_recipient_id) as aggregate')
+            ->groupBy('type')
+            ->pluck('aggregate', 'type');
         $processed = $recipientStates->except(['pending', 'deferred', 'submitting', 'uncertain'])->sum();
         $eligibleAtSnapshot = $recipientStates->sum();
 
@@ -221,10 +231,20 @@ class CampaignController extends Controller
             'simulated_attempts' => (int) ($attemptStats->attempts ?? 0),
             'simulated_acceptances' => (int) ($recipientStates['accepted'] ?? 0),
             'api_acceptances' => (int) ($recipientStates['accepted'] ?? 0),
+            'submission_attempts' => (int) ($attemptStats->attempts ?? 0),
+            'recipients_accepted' => (int) ($recipientStates['accepted'] ?? 0),
+            'recipients_delivered' => (int) ($providerEvents['delivered'] ?? 0),
+            'recipients_deferred_by_provider' => (int) ($providerEvents['deferred'] ?? 0),
+            'recipients_bounced' => (int) ($providerEvents['bounce'] ?? 0) + (int) ($providerEvents['hard_bounce'] ?? 0),
+            'recipients_blocked' => (int) ($providerEvents['blocked'] ?? 0) + (int) ($providerEvents['sender_rejected'] ?? 0),
+            'recipients_dropped' => (int) ($providerEvents['dropped'] ?? 0),
+            'recipients_complained' => (int) ($providerEvents['spamreport'] ?? 0) + (int) ($providerEvents['complaint'] ?? 0),
+            'recipients_unsubscribed' => (int) ($providerEvents['unsubscribe'] ?? 0) + (int) ($providerEvents['group_unsubscribe'] ?? 0),
             'sandbox_validated' => (int) ($recipientStates['sandbox_validated'] ?? 0),
             'failed' => (int) ($recipientStates['failed'] ?? 0),
             'uncertain' => (int) ($recipientStates['uncertain'] ?? 0),
             'suppressed_before_submission' => (int) ($recipientStates['suppressed'] ?? 0),
+            'submitting' => (int) ($recipientStates['submitting'] ?? 0),
             'retries' => (int) ($attemptStats->retries ?? 0),
             'pending_or_deferred' => (int) ($recipientStates['pending'] ?? 0) + (int) ($recipientStates['deferred'] ?? 0),
             'processed' => (int) $processed,

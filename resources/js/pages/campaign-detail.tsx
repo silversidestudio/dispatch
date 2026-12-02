@@ -15,6 +15,7 @@ export default function Detail({
     campaign,
     preflight,
     stats,
+    processingStartedAt,
     recipients,
     events,
     history,
@@ -42,6 +43,7 @@ export default function Detail({
         excluded: number | null;
     };
     stats: Record<string, number>;
+    processingStartedAt: string | null;
     recipients: Page<{ id: number; email: string; status: string; attempt_count: number }>;
     events: Page<{ id: number; type: string; created_at: string; simulated: boolean }>;
     history: Page<{ id: number; action: string; created_at: string; metadata?: { diagnostic?: string } }>;
@@ -207,9 +209,48 @@ export default function Detail({
             {campaign.status === 'processing' && (
                 <div className="mb-5 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4" role="status">
                     <LoaderCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 animate-spin text-amber-700 dark:text-amber-300" />
-                    <div>
-                        <p className="font-semibold">Campaign is sending</p>
-                        <p className="text-sm">{Number(stats.processed ?? 0).toLocaleString()} of {Number(campaign.recipient_snapshot_eligible ?? 0).toLocaleString()} recipients processed · {Number(stats.pending_or_deferred ?? 0).toLocaleString()} waiting in the queue. Updates appear here automatically.</p>
+                    <div className="min-w-0 flex-1 space-y-3">
+                        <div>
+                            <p className="font-semibold">
+                                {mode === 'simulation'
+                                    ? 'Simulation is processing'
+                                    : mode === 'sendgrid_sandbox'
+                                      ? 'Checking with SendGrid sandbox'
+                                      : `Sending via ${mode === 'smtp_live' ? 'SMTP' : 'SendGrid'}`}
+                            </p>
+                            <p className="text-sm">
+                                {Number(stats.processed ?? 0).toLocaleString()} of {Number(campaign.recipient_snapshot_eligible ?? 0).toLocaleString()} recipient jobs processed · {Number(stats.pending_or_deferred ?? 0).toLocaleString()} waiting to be processed · {Number(stats.submitting ?? 0).toLocaleString()} submitting now.
+                                {' '}Updates appear here automatically.
+                            </p>
+                            {processingStartedAt && <p className="text-muted-foreground text-xs">Started {new Date(processingStartedAt).toLocaleString()}</p>}
+                        </div>
+                        {['sendgrid_live', 'smtp_live'].includes(mode) && (
+                            <>
+                                <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                                    {[
+                                        ['Submission attempts', stats.submission_attempts, 'Includes retries'],
+                                        ['Accepted by provider', stats.recipients_accepted, 'Submission acknowledged'],
+                                        ['Delivered', stats.recipients_delivered, 'Receiving server accepted'],
+                                        ['Deferred', stats.recipients_deferred_by_provider, 'Provider reported'],
+                                        ['Bounced', stats.recipients_bounced, 'Provider reported'],
+                                        ['Blocked', stats.recipients_blocked, 'Provider or sender policy'],
+                                        ['Dropped', stats.recipients_dropped, 'Provider reported'],
+                                        ['Complaints', stats.recipients_complained, 'Spam complaints'],
+                                        ['Unsubscribed', stats.recipients_unsubscribed, 'Provider reported'],
+                                        ['Failed', stats.failed, 'Submission failures'],
+                                        ['Suppressed', stats.suppressed_before_submission, 'Stopped before submission'],
+                                        ['Uncertain', stats.uncertain, 'Needs reconciliation'],
+                                    ].map(([label, value, hint]) => (
+                                        <div key={String(label)} className="bg-background/70 rounded-lg border px-3 py-2">
+                                            <dt className="text-muted-foreground text-xs">{label}</dt>
+                                            <dd className="mt-0.5 text-lg font-semibold tabular-nums">{Number(value ?? 0).toLocaleString()}</dd>
+                                            <dd className="text-muted-foreground text-xs">{hint}</dd>
+                                        </div>
+                                    ))}
+                                </dl>
+                                <p className="text-muted-foreground text-xs">Delivery means the receiving mail server accepted the message; it doesn’t confirm inbox placement. Provider feedback can arrive after submission.</p>
+                            </>
+                        )}
                     </div>
                 </div>
             )}
@@ -219,6 +260,7 @@ export default function Detail({
                     <div>
                         <p className="font-semibold">{mode === 'simulation' && canUseSimulation ? 'Simulation completed' : 'Campaign processing completed'}</p>
                         <p className="text-sm">
+                            {processingStartedAt && <>Started {new Date(processingStartedAt).toLocaleString()} · </>}
                             Finished {campaign.completed_at ? new Date(campaign.completed_at).toLocaleString() : '—'}. Review delivered and failed
                             results below.
                         </p>
