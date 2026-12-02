@@ -1,9 +1,11 @@
 <?php
 
+use App\Jobs\SendCampaignStatusEmail;
 use App\Models\User;
 use App\Services\CampaignService;
 use App\Services\InAppNotificationService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 
 it('creates one recipient-only completion notification and opens the campaign results', function () {
     [$user, $organisation, $campaign] = preparedCampaign();
@@ -27,6 +29,7 @@ it('creates one recipient-only completion notification and opens the campaign re
 });
 
 it('notifies the campaign creator when queue processing starts', function () {
+    Queue::fake();
     [$user, $organisation, $campaign] = preparedCampaign();
     $campaign->update([
         'status' => 'processing',
@@ -38,6 +41,8 @@ it('notifies the campaign creator when queue processing starts', function () {
     $notice = DB::table('notifications')->where('notifiable_id', $user->id)->first();
     expect($notice)->not->toBeNull();
     expect(json_decode($notice->data, true)['title'])->toBe('Campaign sending started');
+    expect(DB::table('campaign_notification_outbox')->where('campaign_id', $campaign->id)->where('user_id', $user->id)->where('event', 'started')->exists())->toBeTrue();
+    Queue::assertPushed(SendCampaignStatusEmail::class);
 });
 
 it('does not let a non-member open another company notification', function () {

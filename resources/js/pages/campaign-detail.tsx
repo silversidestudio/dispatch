@@ -37,9 +37,9 @@ export default function Detail({
         postal_address: string | null;
         tracking: { open: boolean; click: boolean };
         errors: string[];
-        total: number;
-        eligible: number;
-        excluded: number;
+        total: number | null;
+        eligible: number | null;
+        excluded: number | null;
     };
     stats: Record<string, number>;
     recipients: Page<{ id: number; email: string; status: string; attempt_count: number }>;
@@ -103,7 +103,7 @@ export default function Detail({
     };
     useEffect(() => {
         if (!['scheduled', 'processing'].includes(campaign.status)) return;
-        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'recipients', 'events', 'history'] }), 2500);
+        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'recipients', 'events', 'history'] }), 5000);
         return () => clearInterval(t);
     }, [campaign.status]);
     useEffect(() => {
@@ -191,10 +191,13 @@ export default function Detail({
                     <div>
                         <p className="font-semibold">{campaign.recipient_snapshot_status === 'building' ? 'Preparing campaign recipients' : 'Campaign scheduled'}</p>
                         {campaign.recipient_snapshot_status === 'building' ? (
-                            <p className="text-sm">
-                                {appName} is preparing {Number(campaign.snapshot?.eligible_recipient_count ?? 0).toLocaleString()} eligible recipients in the background. Sending will begin after preparation and at {new Date(campaign.scheduled_at).toLocaleString()}.
-                                {recipients.total > 0 && <> {recipients.total.toLocaleString()} prepared so far.</>}
-                            </p>
+                            <div className="space-y-2 text-sm">
+                                <p>{appName} is checking the audience and preparing the recipient list in the background. Sending will begin after preparation and at {new Date(campaign.scheduled_at).toLocaleString()}.</p>
+                                <p>{Number(campaign.recipient_snapshot_processed ?? 0).toLocaleString()} contacts checked · {Number(campaign.recipient_snapshot_eligible ?? 0).toLocaleString()} eligible so far · {Number(campaign.excluded_count ?? 0).toLocaleString()} excluded</p>
+                                <div className="bg-background h-2 overflow-hidden rounded-full" role="progressbar" aria-label="Preparing campaign recipients">
+                                    <div className="bg-primary h-full w-1/3 animate-pulse rounded-full" />
+                                </div>
+                            </div>
                         ) : (
                             <p className="text-sm">This campaign is set to send {new Date(campaign.scheduled_at).toLocaleString()}.</p>
                         )}
@@ -206,7 +209,7 @@ export default function Detail({
                     <LoaderCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 animate-spin text-amber-700 dark:text-amber-300" />
                     <div>
                         <p className="font-semibold">Campaign is sending</p>
-                        <p className="text-sm">Delivery activity and results will update below as the queue processes recipients.</p>
+                        <p className="text-sm">{Number(stats.processed ?? 0).toLocaleString()} of {Number(campaign.recipient_snapshot_eligible ?? 0).toLocaleString()} recipients processed · {Number(stats.pending_or_deferred ?? 0).toLocaleString()} waiting in the queue. Updates appear here automatically.</p>
                     </div>
                 </div>
             )}
@@ -220,6 +223,12 @@ export default function Detail({
                             results below.
                         </p>
                     </div>
+                </div>
+            )}
+            {campaign.status === 'failed' && campaign.recipient_snapshot_error && (
+                <div className="mb-5 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm" role="alert">
+                    <p className="font-semibold">Campaign could not be prepared</p>
+                    <p>{campaign.recipient_snapshot_error}</p>
                 </div>
             )}
             {canManageCampaign && (
@@ -284,7 +293,7 @@ export default function Detail({
                     <div>
                         <dt className="text-muted-foreground">Audience and estimated volume</dt>
                         <dd>
-                            {preflight.total} contacts · {preflight.eligible} eligible · {preflight.excluded} excluded
+                            {preflight.total === null ? 'Counts are checked in the background after scheduling.' : `${preflight.total.toLocaleString()} contacts · ${preflight.eligible?.toLocaleString()} eligible · ${preflight.excluded?.toLocaleString()} excluded`}
                         </dd>
                     </div>
                     <div>
@@ -337,7 +346,7 @@ export default function Detail({
             {!campaign.snapshot && (
                 <Panel
                     title="Campaign checks"
-                    description={`${preflight.total} audience contacts · ${preflight.eligible} eligible · ${preflight.excluded} excluded`}
+                    description={preflight.total === null ? 'Recipient counts are checked in the background after scheduling.' : `${preflight.total.toLocaleString()} audience contacts · ${preflight.eligible?.toLocaleString()} eligible · ${preflight.excluded?.toLocaleString()} excluded`}
                 >
                     {preflight.errors.length ? (
                         <ul className="text-destructive space-y-2 text-sm">
@@ -347,15 +356,10 @@ export default function Detail({
                         </ul>
                     ) : (
                         <p className="text-sm text-emerald-600 dark:text-emerald-400">
-                            The campaign is ready for this delivery mode. A live SendGrid campaign will ask for confirmation before scheduling.
+                            Campaign details are ready. Recipient eligibility and totals will be checked in the background after you confirm.
                         </p>
                     )}
-                    {canManageCampaign && campaign.status === 'draft' && (
-                        <Button className="mt-4" disabled={!!preflight.errors.length} onClick={() => router.post(base + '/ready')}>
-                            Mark ready
-                        </Button>
-                    )}
-                    {canManageCampaign && campaign.status === 'ready' && (
+                    {canManageCampaign && ['draft', 'ready'].includes(campaign.status) && (
                         <form
                             className="mt-5 flex flex-wrap items-end gap-3"
                             onSubmit={(e) => {
@@ -366,7 +370,7 @@ export default function Detail({
                         >
                             <div className="bg-muted/40 w-full min-w-0 rounded-lg border p-3 text-sm">
                                 <p className="font-semibold">
-                                    {deliveryLabel} · {preflight.eligible} eligible {preflight.eligible === 1 ? 'recipient' : 'recipients'}
+                                    {deliveryLabel} · Recipient eligibility is checked in the background
                                 </p>
                                 <p className="mt-1 break-words">From: {preflight.sender}</p>
                                 <p className="text-muted-foreground mt-1">{deliveryNotice}</p>
@@ -382,13 +386,13 @@ export default function Detail({
                             )}
                             <Button>
                                 {campaign.delivery_mode === 'simulation'
-                                    ? 'Schedule simulation'
+                                    ? 'Start simulation'
                                     : campaign.delivery_mode === 'sendgrid_sandbox'
-                                      ? 'Schedule sandbox validation'
-                                      : 'Confirm and schedule live sending'}
+                                      ? 'Start sandbox check'
+                                      : 'Confirm and start sending'}
                             </Button>
                             <p className="text-muted-foreground w-full text-xs">
-                                Leave the time empty to start as soon as you confirm. This campaign uses the audience and email shown in this review.
+                                Leave the time empty to start preparation straight away. {campaign.delivery_mode === 'simulation' ? 'No emails will be sent.' : 'Sending begins after the audience has been checked and prepared.'}
                             </p>
                         </form>
                     )}

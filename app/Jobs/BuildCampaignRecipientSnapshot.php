@@ -5,7 +5,9 @@ namespace App\Jobs;
 use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
+use App\Models\Suppression;
 use App\Services\AudienceService;
+use App\Services\CampaignService;
 use App\Services\InAppNotificationService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -56,15 +58,28 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
             $cursor = (int) ($campaign->recipient_snapshot_cursor ?? 0);
             $maxId = (int) ($campaign->recipient_snapshot_max_contact_id ?? 0);
             $contacts = app(AudienceService::class)
-                ->query($campaign->organisation_id, $audience['type'], (int) $audience['id'], true, $audience['rules'] ?? null)
+                ->query($campaign->organisation_id, $audience['type'], (int) $audience['id'], false, $audience['rules'] ?? null)
                 ->where('contacts.id', '>', $cursor)
                 ->where('contacts.id', '<=', $maxId)
                 ->orderBy('contacts.id')
                 ->limit($chunkSize)
-                ->get(['contacts.id', 'contacts.email', 'contacts.first_name', 'contacts.last_name']);
+                ->get(['contacts.id', 'contacts.email']);
+
+            $eligibleContacts = $contacts->isEmpty()
+                ? collect()
+                : app(AudienceService::class)
+                    ->query($campaign->organisation_id, $audience['type'], (int) $audience['id'], true, $audience['rules'] ?? null)
+                    ->whereIn('contacts.id', $contacts->pluck('id'))
+                    ->orderBy('contacts.id')
+                    ->get(['contacts.id', 'contacts.email', 'contacts.first_name', 'contacts.last_name']);
 
             $timestamp = now();
-            $recipientRows = $contacts->map(fn ($contact) => [
+            $eligibleEmails = $eligibleContacts->pluck('email')->map(fn ($email) => strtolower(trim($email)))->all();
+            $snapshotSuppressed = $contacts->isEmpty() ? 0 : Suppression::where('organisation_id', $campaign->organisation_id)
+                ->whereIn('email', $contacts->pluck('email')->map(fn ($email) => strtolower(trim($email)))
+                    ->reject(fn ($email) => in_array(strtolower(trim($email)), $eligibleEmails, true)))
+                ->count();
+            $recipientRows = $eligibleContacts->map(fn ($contact) => [
                 'organisation_id' => $campaign->organisation_id,
                 'campaign_id' => $campaign->id,
                 'contact_id' => $contact->id,
@@ -113,7 +128,18 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
                 $campaign->recipient_snapshot_cursor = (int) $contacts->last()->id;
             }
 
-            $isComplete = $contacts->count() < $chunkSize;
+            $campaign->recipient_snapshot_processed = (int) $campaign->recipient_snapshot_processed + $contacts->count();
+            $campaign->recipient_snapshot_eligible = (int) $campaign->recipient_snapshot_eligible + $eligibleContacts->count();
+            $campaign->audience_count = (int) $campaign->audience_count + $contacts->count();
+            $campaign->excluded_count = (int) $campaign->excluded_count + ($contacts->count() - $eligibleContacts->count());
+            $overRecipientLimit = $campaign->recipient_snapshot_eligible > (int) config('dispatch.max_recipients');
+            $isComplete = $contacts->count() < $chunkSize || $overRecipientLimit;
+            $campaign->snapshot = [
+                ...($campaign->snapshot ?? []),
+                'eligible_recipient_count' => $campaign->recipient_snapshot_eligible,
+                'suppressed_at_snapshot' => (int) ($campaign->snapshot['suppressed_at_snapshot'] ?? 0) + $snapshotSuppressed,
+                'other_ineligible_at_snapshot' => (int) ($campaign->snapshot['other_ineligible_at_snapshot'] ?? 0) + ($contacts->count() - $eligibleContacts->count() - $snapshotSuppressed),
+            ];
             $campaign->recipient_snapshot_status = $isComplete ? 'complete' : 'building';
             $campaign->recipient_snapshot_started_at = now();
             if ($isComplete) {
@@ -124,11 +150,13 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
             if ($isComplete) {
                 AuditLog::record('campaign.recipient_snapshot_completed', $campaign->organisation_id, [
                     'campaign_id' => $campaign->id,
-                    'recipient_count' => $campaign->recipients()->count(),
+                    'recipient_count' => $campaign->recipient_snapshot_eligible,
+                    'audience_count' => $campaign->audience_count,
+                    'excluded_count' => $campaign->excluded_count,
                 ]);
             }
 
-            return ['complete' => $isComplete, 'recipient_count' => $campaign->recipients()->count()];
+            return ['complete' => $isComplete, 'recipient_count' => $campaign->recipient_snapshot_eligible];
         });
 
         if ($result === null) {
@@ -136,6 +164,28 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
         }
 
         if ($result['complete']) {
+            $campaign = $campaign->fresh();
+            $errors = app(CampaignService::class)->snapshotErrors($campaign);
+            if ($errors !== []) {
+                DB::transaction(function () use ($campaign, $errors) {
+                    $locked = Campaign::whereKey($campaign->id)->lockForUpdate()->first();
+                    if (! $locked || $locked->status !== 'scheduled' || $locked->recipient_snapshot_status !== 'complete') {
+                        return;
+                    }
+                    $locked->update([
+                        'status' => 'failed',
+                        'recipient_snapshot_status' => 'failed',
+                        'recipient_snapshot_error' => implode(' ', $errors),
+                        'recipient_snapshot_finished_at' => now(),
+                    ]);
+                    $locked->recipients()->whereIn('status', ['pending', 'deferred'])->update(['status' => 'failed', 'queue_reserved_at' => null]);
+                    AuditLog::record('campaign.recipient_snapshot_failed', $locked->organisation_id, ['campaign_id' => $locked->id, 'reason' => 'snapshot_preflight_failed']);
+                });
+                app(InAppNotificationService::class)->campaignFinished($campaign->fresh());
+
+                return;
+            }
+
             if ($campaign->scheduled_at?->isPast()) {
                 PumpCampaigns::dispatch();
             }
@@ -157,6 +207,7 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
             $campaign->update([
                 'status' => 'failed',
                 'recipient_snapshot_status' => 'failed',
+                'recipient_snapshot_error' => 'Campaign preparation stopped after a background processing error. Review the campaign or ask your administrator for help.',
                 'recipient_snapshot_finished_at' => now(),
             ]);
             $campaign->recipients()->whereIn('status', ['pending', 'deferred'])->update(['status' => 'failed']);

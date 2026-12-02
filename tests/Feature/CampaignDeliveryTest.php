@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\BuildCampaignRecipientSnapshot;
 use App\Jobs\DeliverRecipient;
 use App\Jobs\PumpCampaigns;
 use App\Models\Campaign;
@@ -9,6 +10,7 @@ use App\Models\DeliveryEvent;
 use App\Models\MailingList;
 use App\Models\SendingIdentity;
 use App\Models\User;
+use App\Services\AudienceService;
 use App\Services\CampaignService;
 use App\Services\EligibilityService;
 use App\Services\EmailContentService;
@@ -39,11 +41,9 @@ it('requires valid preflight and transitions then freezes content and snapshots 
     $u->forceFill(['is_platform_admin' => true])->save();
     $this->actingAs($u);
     $base = "/organisations/$o->id/campaigns/$c->id";
-    $this->post($base.'/schedule')->assertSessionHasErrors('campaign');
-    $this->post($base.'/ready')->assertRedirect();
     $this->post($base.'/schedule')->assertRedirect();
     expect($c->fresh()->status)->toBe('scheduled');
-    Queue::assertPushed(\App\Jobs\BuildCampaignRecipientSnapshot::class);
+    Queue::assertPushed(BuildCampaignRecipientSnapshot::class);
     expect($c->recipients()->count())->toBe(0);
     buildCampaignRecipientSnapshot($c);
     expect($c->recipients()->count())->toBe(3);
@@ -60,12 +60,16 @@ it('builds audience snapshots in resumable batches and releases only a bounded q
     $service->ready($campaign);
     $service->schedule($campaign->fresh(), now());
 
-    (new \App\Jobs\BuildCampaignRecipientSnapshot($campaign->id))->handle();
+    (new BuildCampaignRecipientSnapshot($campaign->id))->handle();
     expect($campaign->fresh()->recipient_snapshot_status)->toBe('building');
+    expect($campaign->fresh()->recipient_snapshot_processed)->toBe(2);
     expect($campaign->recipients()->count())->toBe(2);
 
     buildCampaignRecipientSnapshot($campaign);
     expect($campaign->fresh()->recipient_snapshot_status)->toBe('complete');
+    expect($campaign->fresh()->recipient_snapshot_processed)->toBe(4)
+        ->and($campaign->fresh()->recipient_snapshot_eligible)->toBe(3)
+        ->and($campaign->fresh()->excluded_count)->toBe(1);
     expect($campaign->recipients()->count())->toBe(3);
 
     (new PumpCampaigns)->handle();
@@ -78,6 +82,22 @@ it('builds audience snapshots in resumable batches and releases only a bounded q
 
     (new PumpCampaigns)->handle();
     Queue::assertPushed(DeliverRecipient::class, 3);
+});
+it('schedules native campaigns directly from draft without synchronously counting the audience', function () {
+    Queue::fake();
+    [$user, $organisation, $campaign] = preparedCampaign();
+    $audience = Mockery::mock(AudienceService::class);
+    $audience->shouldNotReceive('query');
+    app()->instance(AudienceService::class, $audience);
+
+    $service = app(CampaignService::class);
+    $service->schedule($campaign->fresh(), now());
+
+    expect($campaign->fresh()->status)->toBe('scheduled')
+        ->and($campaign->fresh()->recipient_snapshot_status)->toBe('building')
+        ->and($campaign->fresh()->recipient_snapshot_processed)->toBe(0)
+        ->and($campaign->recipients()->count())->toBe(0);
+    Queue::assertPushed(BuildCampaignRecipientSnapshot::class);
 });
 it('simulates successes permanent failure retries and replay without duplicate submissions', function () {
     Queue::fake();

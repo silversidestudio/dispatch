@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Jobs\SendCampaignStatusEmail;
 use App\Models\Campaign;
 use App\Models\ContactImport;
 use App\Models\Organisation;
@@ -29,6 +30,7 @@ final class InAppNotificationService
             body: $body,
             targetId: $campaign->id,
         );
+        $this->queueCampaignEmails($campaign, 'started');
     }
 
     public function campaignFinished(Campaign $campaign): void
@@ -62,6 +64,7 @@ final class InAppNotificationService
             body: $body,
             targetId: $campaign->id,
         );
+        $this->queueCampaignEmails($campaign, 'finished');
     }
 
     public function importFinished(ContactImport $import): void
@@ -117,6 +120,36 @@ final class InAppNotificationService
                 ], JSON_THROW_ON_ERROR),
                 'created_at' => now(),
             ]);
+        }
+    }
+
+    private function queueCampaignEmails(Campaign $campaign, string $event): void
+    {
+        if (! Schema::hasTable('campaign_notification_outbox')) {
+            return;
+        }
+
+        $organisation = Organisation::query()->whereKey($campaign->organisation_id)->where('status', 'active')->first();
+        if (! $organisation) {
+            return;
+        }
+
+        $userIds = array_values(array_unique(array_filter($campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by])));
+        $members = $organisation->members()->whereIn('users.id', $userIds)->whereNotNull('users.email_verified_at')->get(['users.id']);
+        foreach ($members as $member) {
+            $inserted = DB::table('campaign_notification_outbox')->insertOrIgnore([
+                'campaign_id' => $campaign->id,
+                'organisation_id' => $campaign->organisation_id,
+                'user_id' => $member->id,
+                'event' => $event,
+                'status' => 'queued',
+                'attempts' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            if ($inserted) {
+                SendCampaignStatusEmail::dispatch((int) DB::getPdo()->lastInsertId());
+            }
         }
     }
 }

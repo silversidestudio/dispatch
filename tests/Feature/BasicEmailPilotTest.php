@@ -107,7 +107,7 @@ it('does not refund uncertain attempts or permit a reserved correlation to repla
 it('blocks scheduling an audience containing recipients outside the pilot scope', function () {
     [$u,$o,$c,$r] = restrictedPilot();
     config(['dispatch.pilot.recipients' => ['success@example.test']]);
-    expect(implode(' ', app(CampaignService::class)->preflight($c)['errors']))->toContain('outside the approved test list');
+    expect(implode(' ', app(CampaignService::class)->snapshotErrors($c)))->toContain('outside the approved test list');
 });
 
 it('rejects demonstration copy for live campaigns while allowing safe simulation preparation', function () {

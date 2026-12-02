@@ -28,6 +28,11 @@ export type Campaign = {
     recipient_snapshot_max_contact_id?: number | null;
     recipient_snapshot_started_at?: string | null;
     recipient_snapshot_finished_at?: string | null;
+    recipient_snapshot_processed?: number;
+    recipient_snapshot_eligible?: number;
+    recipient_snapshot_error?: string | null;
+    audience_count: number;
+    excluded_count: number;
     snapshot: Record<string, unknown> | null;
     archived_at?: string | null;
 };

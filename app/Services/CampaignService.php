@@ -2,13 +2,13 @@
 
 namespace App\Services;
 
-use App\Jobs\PumpCampaigns;
 use App\Jobs\BuildCampaignRecipientSnapshot;
-use App\Models\Contact;
+use App\Jobs\PumpCampaigns;
 use App\Models\AuditLog;
 use App\Models\BiListImport;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
+use App\Models\Contact;
 use App\Models\DeliveryEvent;
 use App\Models\Organisation;
 use App\Models\Segment;
@@ -59,25 +59,49 @@ class CampaignService
             $eligible = $c->recipients()->whereIn('status', ['pending', 'deferred'])->whereIn('bi_approval_status', ['approved', 'expired'])
                 ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('suppressions')->whereColumn('suppressions.organisation_id', 'campaign_recipients.organisation_id')->whereColumn('suppressions.email', 'campaign_recipients.email'))->count();
         } else {
-            $all = app(AudienceService::class)->query($o->id, $c->audience_type, $c->audience_id)->count();
-            $eligible = app(AudienceService::class)->query($o->id, $c->audience_type, $c->audience_id, true)->count();
+            $snapshotReady = $c->recipient_snapshot_status === 'complete' && $c->snapshot !== null;
+            $all = $snapshotReady ? (int) $c->audience_count : null;
+            $eligible = $snapshotReady ? max((int) $c->recipient_snapshot_eligible, (int) ($c->snapshot['eligible_recipient_count'] ?? 0)) : null;
         }
         $pilot = app(SendGridPilotGuard::class);
-        if (($c->snapshot['delivery_mode'] ?? $c->delivery_mode) === 'sendgrid_live' && $pilot->enabled()) {
-            if ($pilot->recipientAllowlistEnabled() && app(AudienceService::class)->query($o->id, $c->audience_type, $c->audience_id, true)->whereNotIn('email', array_map('strtolower', config('dispatch.pilot.recipients', [])))->exists()) {
-                $errors[] = 'This audience includes addresses outside the approved test list. Remove them or ask the platform administrator to approve them.';
-            }
-            if ($eligible > $pilot->remaining()) {
-                $errors[] = 'This audience is larger than the remaining test allowance for today. Schedule it later or ask the platform administrator to review the limit.';
-            }
-        }
         if ($eligible === 0) {
             $errors[] = 'No contacts in this audience are currently eligible. Review contact eligibility or choose another audience.';
-        }if ($eligible > config('dispatch.max_recipients')) {
+        }if ($eligible !== null && $eligible > config('dispatch.max_recipients')) {
             $errors[] = 'This audience is over the '.number_format((int) config('dispatch.max_recipients')).'-contact limit. Narrow the audience or ask your platform administrator to review the limit.';
         }
 
-        return ['pilot' => ['enabled' => $pilot->enabled(), 'recipient_allowlist_enabled' => $pilot->recipientAllowlistEnabled(), 'daily_limit' => (int) config('dispatch.pilot.daily_limit')], 'errors' => $errors, 'total' => $all, 'eligible' => $eligible, 'excluded' => $all - $eligible, 'provider' => $c->delivery_mode ?? 'simulation', 'sender_name' => $c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing', 'sender_email' => $c->snapshot['sender_email'] ?? $identity?->email ?? 'preview@example.test', 'sender' => ($c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing').' <'.($c->snapshot['sender_email'] ?? $identity?->email ?? 'missing').'>', 'tracking' => ['open' => (bool) ($c->snapshot['open_tracking'] ?? $c->open_tracking), 'click' => (bool) ($c->snapshot['click_tracking'] ?? $c->click_tracking)], 'postal_address' => $c->snapshot['sender_address'] ?? $o->postal_address];
+        return ['pilot' => ['enabled' => $pilot->enabled(), 'recipient_allowlist_enabled' => $pilot->recipientAllowlistEnabled(), 'daily_limit' => (int) config('dispatch.pilot.daily_limit')], 'errors' => $errors, 'total' => $all, 'eligible' => $eligible, 'excluded' => $all === null || $eligible === null ? null : $all - $eligible, 'provider' => $c->delivery_mode ?? 'simulation', 'sender_name' => $c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing', 'sender_email' => $c->snapshot['sender_email'] ?? $identity?->email ?? 'preview@example.test', 'sender' => ($c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing').' <'.($c->snapshot['sender_email'] ?? $identity?->email ?? 'missing').'>', 'tracking' => ['open' => (bool) ($c->snapshot['open_tracking'] ?? $c->open_tracking), 'click' => (bool) ($c->snapshot['click_tracking'] ?? $c->click_tracking)], 'postal_address' => $c->snapshot['sender_address'] ?? $o->postal_address];
+    }
+
+    public function snapshotErrors(Campaign $campaign): array
+    {
+        if ($campaign->bi_list_id) {
+            return [];
+        }
+
+        $errors = [];
+        $eligible = (int) $campaign->recipient_snapshot_eligible;
+        if ($eligible === 0) {
+            $errors[] = 'No eligible contacts were found for this campaign.';
+        }
+        if ($eligible > (int) config('dispatch.max_recipients')) {
+            $errors[] = 'This audience is over the '.number_format((int) config('dispatch.max_recipients')).'-contact limit.';
+        }
+
+        $pilot = app(SendGridPilotGuard::class);
+        if (($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live' && $pilot->enabled()) {
+            if ($pilot->recipientAllowlistEnabled()) {
+                $allowlist = array_map('strtolower', config('dispatch.pilot.recipients', []));
+                if ($allowlist === [] || $campaign->recipients()->whereNotIn('email', $allowlist)->exists()) {
+                    $errors[] = 'This audience includes addresses outside the approved test list.';
+                }
+            }
+            if ($eligible > $pilot->remaining()) {
+                $errors[] = 'This audience is larger than the remaining test allowance for today.';
+            }
+        }
+
+        return $errors;
     }
 
     public function ready(Campaign $campaign): void
@@ -88,7 +112,7 @@ class CampaignService
             if ($c->archived_at || $c->trashed()) {
                 throw ValidationException::withMessages(['campaign' => 'Restore this campaign before preparing it for sending.']);
             }
-        $p = $this->preflight($c);
+            $p = $this->preflight($c);
             if ($p['errors']) {
                 throw ValidationException::withMessages(['campaign' => implode(' ', $p['errors'])]);
             }$c->update(['status' => 'ready']);
@@ -100,7 +124,7 @@ class CampaignService
     {
         DB::transaction(function () use ($campaign, $when, $confirmed) {
             $c = Campaign::whereKey($campaign->id)->lockForUpdate()->firstOrFail();
-            $this->requireState($c, ['ready']);
+            $this->requireState($c, ['draft', 'ready']);
             if ($c->archived_at || $c->trashed()) {
                 throw ValidationException::withMessages(['campaign' => 'Restore this campaign before scheduling it.']);
             }
@@ -121,35 +145,40 @@ class CampaignService
                 default => 'sendgrid',
             };
             $c->snapshot = ['subject' => $c->subject, 'preview_text' => $c->preview_text, 'html' => app(EmailContentService::class)->clean($c->html), 'text_body' => $c->text_body, 'sender_name' => $identity->name, 'sender_email' => $identity->email, 'reply_to' => $c->reply_to ?: $identity->reply_to, 'sender_address' => $o->postal_address, 'provider' => $provider, 'delivery_mode' => $c->delivery_mode ?? 'simulation', 'open_tracking' => (bool) $c->open_tracking, 'click_tracking' => (bool) $c->click_tracking, 'unsubscribe_base' => rtrim(config('app.url'), '/'), 'notification_user_ids' => array_values(array_unique(array_filter([$c->created_by, auth()->id()])))];
-            $suppressed = $c->bi_list_id
-                ? $c->recipients()->whereExists(fn ($q) => $q->selectRaw('1')->from('suppressions')->whereColumn('suppressions.organisation_id', 'campaign_recipients.organisation_id')->whereColumn('suppressions.email', 'campaign_recipients.email'))->count()
-                : app(AudienceService::class)->suppressedQuery($c->organisation_id, $c->audience_type, $c->audience_id)->count();
             $snapshot = $c->snapshot;
             if ($snapshot['provider'] === 'sendgrid') {
                 $snapshot['sendgrid_credential'] = $o->sendGridCredentialFingerprint();
             } elseif ($snapshot['provider'] === 'smtp') {
                 $snapshot['smtp_credential'] = app(SmtpDeliveryAccess::class)->fingerprint();
             }
-            $snapshot['suppressed_at_snapshot'] = $suppressed;
-            $snapshot['other_ineligible_at_snapshot'] = $p['excluded'] - $suppressed;
-            $snapshot['eligible_recipient_count'] = $p['eligible'];
+            $snapshot['suppressed_at_snapshot'] = 0;
+            $snapshot['other_ineligible_at_snapshot'] = 0;
+            $snapshot['eligible_recipient_count'] = null;
             $snapshot['audience'] = $c->bi_list_id
                 ? ['type' => 'bi_list', 'id' => $c->bi_list_id, 'rules' => null]
                 : ['type' => $c->audience_type, 'id' => $c->audience_id, 'rules' => $c->audience_type === 'segment' ? Segment::findOrFail($c->audience_id)->rules : null];
             $c->snapshot = $snapshot;
             $c->status = 'scheduled';
             $c->scheduled_at = $when;
-            $c->audience_count = $p['total'];
-            $c->excluded_count = $p['excluded'];
+            $c->audience_count = 0;
+            $c->excluded_count = 0;
             $c->recipient_snapshot_status = $c->bi_list_id ? 'complete' : 'building';
             $c->recipient_snapshot_cursor = null;
+            $c->recipient_snapshot_processed = 0;
+            $c->recipient_snapshot_eligible = $c->bi_list_id ? $c->recipients()->count() : 0;
+            $c->recipient_snapshot_error = null;
             $c->recipient_snapshot_max_contact_id = $c->bi_list_id
                 ? null
                 : (int) Contact::where('organisation_id', $c->organisation_id)->max('id');
             $c->recipient_snapshot_started_at = $c->bi_list_id ? null : now();
             $c->recipient_snapshot_finished_at = $c->bi_list_id ? now() : null;
+            if ($c->bi_list_id) {
+                $c->audience_count = $c->recipient_snapshot_eligible;
+                $snapshot['eligible_recipient_count'] = $c->recipient_snapshot_eligible;
+                $c->snapshot = $snapshot;
+            }
             $c->save();
-            AuditLog::record('campaign.scheduled', $c->organisation_id, ['campaign_id' => $c->id, 'recipient_count' => $p['eligible']]);
+            AuditLog::record('campaign.scheduled', $c->organisation_id, ['campaign_id' => $c->id]);
             if (! $c->bi_list_id) {
                 BuildCampaignRecipientSnapshot::dispatch($c->id)->afterCommit();
             }
