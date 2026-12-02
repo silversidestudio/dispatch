@@ -48,3 +48,17 @@ function something()
 {
     // ..
 }
+
+function buildCampaignRecipientSnapshot(\App\Models\Campaign $campaign): void
+{
+    for ($batch = 0; $batch < 100; $batch++) {
+        $campaign->refresh();
+        if ($campaign->recipient_snapshot_status !== 'building') {
+            return;
+        }
+
+        (new \App\Jobs\BuildCampaignRecipientSnapshot($campaign->id))->handle();
+    }
+
+    throw new RuntimeException('Campaign recipient snapshot did not finish within 100 batches.');
+}

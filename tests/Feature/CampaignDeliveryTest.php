@@ -43,11 +43,41 @@ it('requires valid preflight and transitions then freezes content and snapshots 
     $this->post($base.'/ready')->assertRedirect();
     $this->post($base.'/schedule')->assertRedirect();
     expect($c->fresh()->status)->toBe('scheduled');
+    Queue::assertPushed(\App\Jobs\BuildCampaignRecipientSnapshot::class);
+    expect($c->recipients()->count())->toBe(0);
+    buildCampaignRecipientSnapshot($c);
     expect($c->recipients()->count())->toBe(3);
     expect($c->fresh()->excluded_count)->toBe(1);
     $this->get($base.'/edit')->assertSessionHasErrors('campaign');
     $this->post($base.'/schedule')->assertSessionHasErrors('campaign');
     expect($c->recipients()->count())->toBe(3);
+});
+it('builds audience snapshots in resumable batches and releases only a bounded queue batch', function () {
+    Queue::fake();
+    config(['dispatch.campaign_queue.snapshot_batch_size' => 2, 'dispatch.campaign_queue.dispatch_batch_size' => 2, 'dispatch.campaign_queue.max_jobs_per_tick' => 2]);
+    [$user, $organisation, $campaign] = preparedCampaign();
+    $service = app(CampaignService::class);
+    $service->ready($campaign);
+    $service->schedule($campaign->fresh(), now());
+
+    (new \App\Jobs\BuildCampaignRecipientSnapshot($campaign->id))->handle();
+    expect($campaign->fresh()->recipient_snapshot_status)->toBe('building');
+    expect($campaign->recipients()->count())->toBe(2);
+
+    buildCampaignRecipientSnapshot($campaign);
+    expect($campaign->fresh()->recipient_snapshot_status)->toBe('complete');
+    expect($campaign->recipients()->count())->toBe(3);
+
+    (new PumpCampaigns)->handle();
+    expect($campaign->recipients()->whereNotNull('queue_reserved_at')->count())->toBe(2);
+    Queue::assertPushed(DeliverRecipient::class, 2);
+
+    (new PumpCampaigns)->handle();
+    Queue::assertPushed(DeliverRecipient::class, 3);
+    expect($campaign->recipients()->whereNotNull('queue_reserved_at')->count())->toBe(3);
+
+    (new PumpCampaigns)->handle();
+    Queue::assertPushed(DeliverRecipient::class, 3);
 });
 it('simulates successes permanent failure retries and replay without duplicate submissions', function () {
     Queue::fake();
@@ -55,6 +85,7 @@ it('simulates successes permanent failure retries and replay without duplicate s
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now());
+    buildCampaignRecipientSnapshot($c);
     (new PumpCampaigns)->handle();
     foreach ($c->recipients()->get() as $r) {
         (new DeliverRecipient($r->id))->handle($s);
@@ -81,6 +112,7 @@ it('rechecks suppression after snapshot and honours cancellation', function () {
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now());
+    buildCampaignRecipientSnapshot($c);
     (new PumpCampaigns)->handle();
     $r = $c->recipients()->first();
     app(EligibilityService::class)->suppress(Contact::find($r->contact_id), 'unsubscribed');
@@ -126,6 +158,7 @@ it('fails closed if the simulation provider is replaced and does not process sus
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now());
+    buildCampaignRecipientSnapshot($c);
     $o->status = 'suspended';
     $o->save();
     (new PumpCampaigns)->handle();

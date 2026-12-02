@@ -183,10 +183,21 @@ export default function Detail({
             )}
             {campaign.status === 'scheduled' && campaign.scheduled_at && (
                 <div className="mb-5 flex items-start gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 p-4" role="status">
-                    <CalendarClock aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-sky-700 dark:text-sky-300" />
+                    {campaign.recipient_snapshot_status === 'building' ? (
+                        <LoaderCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 animate-spin text-sky-700 dark:text-sky-300" />
+                    ) : (
+                        <CalendarClock aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-sky-700 dark:text-sky-300" />
+                    )}
                     <div>
-                        <p className="font-semibold">Campaign scheduled</p>
-                        <p className="text-sm">This campaign is set to send {new Date(campaign.scheduled_at).toLocaleString()}.</p>
+                        <p className="font-semibold">{campaign.recipient_snapshot_status === 'building' ? 'Preparing campaign recipients' : 'Campaign scheduled'}</p>
+                        {campaign.recipient_snapshot_status === 'building' ? (
+                            <p className="text-sm">
+                                {appName} is preparing {Number(campaign.snapshot?.eligible_recipient_count ?? 0).toLocaleString()} eligible recipients in the background. Sending will begin after preparation and at {new Date(campaign.scheduled_at).toLocaleString()}.
+                                {recipients.total > 0 && <> {recipients.total.toLocaleString()} prepared so far.</>}
+                            </p>
+                        ) : (
+                            <p className="text-sm">This campaign is set to send {new Date(campaign.scheduled_at).toLocaleString()}.</p>
+                        )}
                     </div>
                 </div>
             )}

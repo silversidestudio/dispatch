@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Jobs\PumpCampaigns;
+use App\Jobs\BuildCampaignRecipientSnapshot;
+use App\Models\Contact;
 use App\Models\AuditLog;
 use App\Models\BiListImport;
 use App\Models\Campaign;
@@ -72,7 +74,7 @@ class CampaignService
         if ($eligible === 0) {
             $errors[] = 'No contacts in this audience are currently eligible. Review contact eligibility or choose another audience.';
         }if ($eligible > config('dispatch.max_recipients')) {
-            $errors[] = 'This audience is over the 10,000-contact limit. Narrow the audience before scheduling.';
+            $errors[] = 'This audience is over the '.number_format((int) config('dispatch.max_recipients')).'-contact limit. Narrow the audience or ask your platform administrator to review the limit.';
         }
 
         return ['pilot' => ['enabled' => $pilot->enabled(), 'recipient_allowlist_enabled' => $pilot->recipientAllowlistEnabled(), 'daily_limit' => (int) config('dispatch.pilot.daily_limit')], 'errors' => $errors, 'total' => $all, 'eligible' => $eligible, 'excluded' => $all - $eligible, 'provider' => $c->delivery_mode ?? 'simulation', 'sender_name' => $c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing', 'sender_email' => $c->snapshot['sender_email'] ?? $identity?->email ?? 'preview@example.test', 'sender' => ($c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing').' <'.($c->snapshot['sender_email'] ?? $identity?->email ?? 'missing').'>', 'tracking' => ['open' => (bool) ($c->snapshot['open_tracking'] ?? $c->open_tracking), 'click' => (bool) ($c->snapshot['click_tracking'] ?? $c->click_tracking)], 'postal_address' => $c->snapshot['sender_address'] ?? $o->postal_address];
@@ -130,6 +132,7 @@ class CampaignService
             }
             $snapshot['suppressed_at_snapshot'] = $suppressed;
             $snapshot['other_ineligible_at_snapshot'] = $p['excluded'] - $suppressed;
+            $snapshot['eligible_recipient_count'] = $p['eligible'];
             $snapshot['audience'] = $c->bi_list_id
                 ? ['type' => 'bi_list', 'id' => $c->bi_list_id, 'rules' => null]
                 : ['type' => $c->audience_type, 'id' => $c->audience_id, 'rules' => $c->audience_type === 'segment' ? Segment::findOrFail($c->audience_id)->rules : null];
@@ -138,16 +141,18 @@ class CampaignService
             $c->scheduled_at = $when;
             $c->audience_count = $p['total'];
             $c->excluded_count = $p['excluded'];
+            $c->recipient_snapshot_status = $c->bi_list_id ? 'complete' : 'building';
+            $c->recipient_snapshot_cursor = null;
+            $c->recipient_snapshot_max_contact_id = $c->bi_list_id
+                ? null
+                : (int) Contact::where('organisation_id', $c->organisation_id)->max('id');
+            $c->recipient_snapshot_started_at = $c->bi_list_id ? null : now();
+            $c->recipient_snapshot_finished_at = $c->bi_list_id ? now() : null;
             $c->save();
+            AuditLog::record('campaign.scheduled', $c->organisation_id, ['campaign_id' => $c->id, 'recipient_count' => $p['eligible']]);
             if (! $c->bi_list_id) {
-                app(AudienceService::class)->query($c->organisation_id, $c->audience_type, $c->audience_id, true)->orderBy('contacts.id')->chunkById(200, function ($contacts) use ($c) {
-                    foreach ($contacts as $contact) {
-                        $r = CampaignRecipient::firstOrCreate(['campaign_id' => $c->id, 'contact_id' => $contact->id], ['organisation_id' => $c->organisation_id, 'email' => $contact->email, 'personalisation' => ['first_name' => $contact->first_name ?? '', 'last_name' => $contact->last_name ?? '', 'email' => $contact->email], 'status' => 'pending']);
-                        $this->event($r, 'queued', 'queued-'.$r->id);
-                    }
-                });
+                BuildCampaignRecipientSnapshot::dispatch($c->id)->afterCommit();
             }
-            AuditLog::record('campaign.scheduled', $c->organisation_id, ['campaign_id' => $c->id, 'recipient_count' => $c->recipients()->count()]);
             PumpCampaigns::dispatch()->delay($when)->afterCommit();
         });
     }
@@ -158,7 +163,10 @@ class CampaignService
             $c = Campaign::whereKey($campaign->id)->lockForUpdate()->firstOrFail();
             $this->requireState($c, ['draft', 'ready', 'scheduled', 'processing', 'paused']);
             $c->update(['status' => 'cancelled']);
-            $c->recipients()->whereIn('status', ['pending', 'deferred'])->update(['status' => 'cancelled']);
+            if ($c->recipient_snapshot_status === 'building') {
+                $c->update(['recipient_snapshot_status' => 'cancelled', 'recipient_snapshot_finished_at' => now()]);
+            }
+            $c->recipients()->whereIn('status', ['pending', 'deferred'])->update(['status' => 'cancelled', 'queue_reserved_at' => null]);
             AuditLog::record('campaign.cancelled', $c->organisation_id, ['campaign_id' => $c->id]);
         });
     }
@@ -169,6 +177,7 @@ class CampaignService
             $c = Campaign::whereKey($campaign->id)->lockForUpdate()->firstOrFail();
             $this->requireState($c, ['scheduled', 'processing']);
             $c->update(['paused_from' => $c->status, 'status' => 'paused']);
+            $c->recipients()->whereIn('status', ['pending', 'deferred'])->update(['queue_reserved_at' => null]);
             AuditLog::record('campaign.paused', $c->organisation_id, ['campaign_id' => $c->id]);
         });
     }
@@ -180,7 +189,11 @@ class CampaignService
             $this->requireState($c, ['paused']);
             $c->update(['status' => $c->paused_from ?? 'processing', 'paused_from' => null]);
             AuditLog::record('campaign.resumed', $c->organisation_id, ['campaign_id' => $c->id]);
-            PumpCampaigns::dispatch()->afterCommit();
+            if ($c->recipient_snapshot_status === 'building') {
+                BuildCampaignRecipientSnapshot::dispatch($c->id)->afterCommit();
+            } else {
+                PumpCampaigns::dispatch()->afterCommit();
+            }
         });
     }
 
@@ -203,7 +216,7 @@ class CampaignService
     {
         $completed = DB::transaction(function () use ($id) {
             $c = Campaign::whereKey($id)->lockForUpdate()->firstOrFail();
-            if ($c->status === 'processing' && ! $c->recipients()->whereIn('status', ['pending', 'deferred', 'submitting', 'uncertain'])->exists()) {
+            if ($c->status === 'processing' && $c->recipient_snapshot_status === 'complete' && ! $c->recipients()->whereIn('status', ['pending', 'deferred', 'submitting', 'uncertain'])->exists()) {
                 $c->update(['status' => 'completed', 'completed_at' => now()]);
                 AuditLog::record('campaign.completed', $c->organisation_id, ['campaign_id' => $c->id]);
 

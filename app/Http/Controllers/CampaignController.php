@@ -220,7 +220,7 @@ class CampaignController extends Controller
         $when = isset($d['scheduled_at']) ? Carbon::parse($d['scheduled_at']) : now();
         app(CampaignService::class)->schedule($campaign, $when, ($d['confirmation'] ?? '') === 'SEND');
 
-        return back()->with('success', 'Immutable recipient and content snapshot created for the selected provider mode.');
+        return back()->with('success', 'Campaign scheduled. Its recipient list is being prepared in the background before sending begins.');
     }
 
     public function pause(Organisation $organisation, Campaign $campaign)

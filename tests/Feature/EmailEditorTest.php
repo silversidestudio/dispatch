@@ -72,6 +72,7 @@ it('keeps existing campaign snapshots immutable when branding and new templates 
     $service = app(CampaignService::class);
     $service->ready($campaign);
     $service->schedule($campaign->fresh(), now());
+    buildCampaignRecipientSnapshot($campaign);
     $before = $campaign->fresh()->snapshot;
     $this->actingAs($u)->patch("/organisations/$o->id/email-branding", ['primary_color' => '#294766', 'button_color' => '#234567'])->assertRedirect();
     $this->post("/organisations/$o->id/templates/starter", ['starter' => 2])->assertRedirect();

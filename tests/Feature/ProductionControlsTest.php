@@ -24,6 +24,7 @@ it('does not upgrade a legacy simulation snapshot when the default provider chan
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now());
+    buildCampaignRecipientSnapshot($c);
     config(['dispatch.provider' => 'sendgrid', 'dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test', 'dispatch.sendgrid.live_enabled' => true]);
     Http::preventStrayRequests();
     (new PumpCampaigns)->handle();

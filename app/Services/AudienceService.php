@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class AudienceService
 {
-    public function query(int $org, string $type, int $id, bool $eligible = false): Builder
+    public function query(int $org, string $type, int $id, bool $eligible = false, ?array $rulesOverride = null): Builder
     {
         if ($type === 'list') {
             MailingList::where('organisation_id', $org)->whereNull('archived_at')->findOrFail($id);
@@ -20,7 +20,7 @@ class AudienceService
         $s = Segment::where('organisation_id', $org)->findOrFail($id);
         $listIds = collect($s->rules)->filter(fn ($rule) => ($rule['field'] ?? null) === 'list_id')->map(fn ($rule) => (int) $rule['value'])->values()->all();
         $q = $eligible ? app(EligibilityService::class)->queryForLists($org, $listIds) : Contact::where('organisation_id', $org);
-        foreach ($s->rules as $rule) {
+        foreach ($rulesOverride ?? $s->rules as $rule) {
             $value = $rule['value'];
             switch ($rule['field']) {
                 case 'list_id':$q->whereHas('lists', fn ($l) => $l->where('mailing_lists.id', (int) $value)->where('organisation_id', $org)->whereNull('mailing_lists.archived_at'));

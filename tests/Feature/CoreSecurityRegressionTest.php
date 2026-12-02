@@ -98,6 +98,7 @@ it('holds future scheduled work until due and recovery safely tolerates duplicat
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now()->addHour());
+    buildCampaignRecipientSnapshot($c);
     (new PumpCampaigns)->handle();
     expect($c->fresh()->status)->toBe('scheduled');
     $this->travel(61)->minutes();
@@ -115,6 +116,7 @@ it('reconciles exhausted worker retries to a terminal recipient outcome', functi
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now());
+    buildCampaignRecipientSnapshot($c);
     (new PumpCampaigns)->handle();
     foreach ($c->recipients()->get() as $r) {
         (new DeliverRecipient($r->id))->failed(new RuntimeException('Worker interrupted.'));

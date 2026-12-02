@@ -136,6 +136,7 @@ it('keeps native audience processing independent of BI availability', function (
     Http::preventStrayRequests();
     app(\App\Services\CampaignService::class)->ready($campaign);
     app(\App\Services\CampaignService::class)->schedule($campaign->fresh(), now());
+    buildCampaignRecipientSnapshot($campaign);
 
     (new PumpCampaigns)->handle();
 

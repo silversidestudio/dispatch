@@ -12,10 +12,30 @@ use Illuminate\Support\Str;
 
 final class InAppNotificationService
 {
+    public function campaignStarted(Campaign $campaign): void
+    {
+        $mode = $campaign->snapshot['delivery_mode'] ?? 'simulation';
+        $title = $mode === 'simulation' ? 'Campaign simulation started' : 'Campaign sending started';
+        $body = $mode === 'simulation'
+            ? 'The simulation is running in the background. No email is being sent.'
+            : 'The campaign is being submitted in controlled batches. Provider feedback will continue to update the campaign report.';
+
+        $this->notifyOrganisationUsers(
+            organisationId: $campaign->organisation_id,
+            userIds: $campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by],
+            eventKey: "campaign.processing:{$campaign->id}",
+            type: 'campaign',
+            title: $title,
+            body: $body,
+            targetId: $campaign->id,
+        );
+    }
+
     public function campaignFinished(Campaign $campaign): void
     {
         $campaign->loadMissing('recipients');
         $mode = $campaign->snapshot['delivery_mode'] ?? 'simulation';
+        $provider = ($campaign->snapshot['provider'] ?? 'sendgrid') === 'smtp' ? 'SMTP relay' : 'SendGrid';
         $accepted = $campaign->recipients()->whereIn('status', ['accepted', 'sandbox_validated'])->count();
         $failed = $campaign->recipients()->where('status', 'failed')->count();
 
@@ -29,8 +49,8 @@ final class InAppNotificationService
             $title = 'SendGrid test complete';
             $body = "SendGrid checked $accepted messages. No email was delivered to recipients.";
         } else {
-            $title = 'Campaign processing complete';
-            $body = "$accepted messages accepted by SendGrid; $failed submissions failed. Delivery feedback may continue to update the results.";
+            $title = 'Campaign sending complete';
+            $body = "$accepted messages accepted by the $provider; $failed submissions failed. Delivery feedback may continue to update the results.";
         }
 
         $this->notifyOrganisationUsers(

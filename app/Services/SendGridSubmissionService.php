@@ -30,20 +30,20 @@ class SendGridSubmissionService
         $bi = $initialCampaign->bi_list_id !== null;
         if ($bi) {
             if (! app(BiIntegrationAccess::class)->allows($initial->organisation_id)) {
-                $initial->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinutes(5), 'bi_approval_status' => 'integration_disabled']);
+                $initial->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinutes(5), 'bi_approval_status' => 'integration_disabled', 'queue_reserved_at' => null]);
                 return;
             }
             if (! app(BiEligibilityService::class)->hasCurrentApproval($initial)) {
                 try {
                     app(BiEligibilityService::class)->refreshRecipient($initial);
                 } catch (\Throwable) {
-                    CampaignRecipient::whereKey($id)->whereIn('status', ['pending', 'deferred'])->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinutes(2), 'bi_approval_status' => 'retry']);
+                    CampaignRecipient::whereKey($id)->whereIn('status', ['pending', 'deferred'])->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinutes(2), 'bi_approval_status' => 'retry', 'queue_reserved_at' => null]);
                     return;
                 }
                 $initial->refresh();
                 if (! app(BiEligibilityService::class)->hasCurrentApproval($initial)) {
                     if ($initial->bi_approval_status === 'missing' || $initial->bi_approval_status === 'retry') {
-                        $initial->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinutes(2)]);
+                        $initial->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinutes(2), 'queue_reserved_at' => null]);
                     }
                     return;
                 }
@@ -53,9 +53,13 @@ class SendGridSubmissionService
             $c = Campaign::whereKey($initial->campaign_id)->lockForUpdate()->firstOrFail();
             $r = CampaignRecipient::whereKey($initial->id)->lockForUpdate()->firstOrFail();
             if ($r->organisation_id !== $c->organisation_id || $c->status !== 'processing' || ! in_array($r->status, ['pending', 'deferred']) || ($r->next_attempt_at && $r->next_attempt_at->isFuture())) {
+                if (in_array($r->status, ['pending', 'deferred'])) {
+                    $r->update(['queue_reserved_at' => null]);
+                }
                 return null;
             }
             if (Organisation::whereKey($c->organisation_id)->value('status') !== 'active') {
+                $r->update(['queue_reserved_at' => null]);
                 return null;
             }
             $isBiRecipient = $r->bi_contact_id !== null;
@@ -64,12 +68,12 @@ class SendGridSubmissionService
                 ? app(BiIntegrationAccess::class)->allows($r->organisation_id) && app(BiEligibilityService::class)->hasCurrentApproval($r)
                 : $contact && $contact->email === $r->email && app(EligibilityService::class)->eligibleForAudience($contact, $c->audience_type, $c->audience_id, $c->snapshot['audience']['rules'] ?? null);
             if ($isBiRecipient && (! app(BiIntegrationAccess::class)->allows($r->organisation_id) || ! app(BiEligibilityService::class)->hasCurrentApproval($r))) {
-                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinute()]);
+                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinute(), 'queue_reserved_at' => null]);
 
                 return null;
             }
             if (! $eligible) {
-                $r->update(['status' => 'suppressed']);
+                $r->update(['status' => 'suppressed', 'queue_reserved_at' => null]);
                 app(CampaignService::class)->event($r, 'suppressed', 'suppressed-'.$r->id);
 
                 return null;
@@ -85,11 +89,13 @@ class SendGridSubmissionService
                 return null;
             }
             if (app(ProviderReadiness::class)->errors($c, true)) {
-                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinute()]);
+                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinute(), 'queue_reserved_at' => null]);
 
                 return null;
             }
-            $rateKey = $provider.'-submissions:'.$c->organisation_id;
+            $rateKey = $provider === 'smtp'
+                ? 'smtp-submissions:platform'
+                : 'sendgrid-submissions:'.$c->organisation_id;
             $perMinute = (int) config('dispatch.'.$provider.'.per_minute', 30);
             $allowed = Cache::lock($rateKey.':reservation', 5)->block(2, function () use ($rateKey, $perMinute) {
                 if (RateLimiter::tooManyAttempts($rateKey, $perMinute)) {
@@ -99,13 +105,13 @@ class SendGridSubmissionService
                 return true;
             });
             if (! $allowed) {
-                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addSeconds(max(5, RateLimiter::availableIn($rateKey)))]);
+                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addSeconds(max(5, RateLimiter::availableIn($rateKey))), 'queue_reserved_at' => null]);
 
                 return null;
             }
             $number = $r->attempt_count + 1;
             $a = DeliveryAttempt::create(['organisation_id' => $r->organisation_id, 'campaign_recipient_id' => $r->id, 'number' => $number, 'provider' => $provider, 'correlation_id' => (string) Str::uuid(), 'outcome' => 'submitting', 'provider_message_id' => '', 'started_at' => now()]);
-            $r->update(['status' => 'submitting', 'attempt_count' => $number, 'next_attempt_at' => null]);
+            $r->update(['status' => 'submitting', 'attempt_count' => $number, 'next_attempt_at' => null, 'queue_reserved_at' => null]);
 
             return $a;
         });

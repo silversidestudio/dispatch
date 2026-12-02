@@ -36,6 +36,7 @@ function sgFixture(): array
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now(), true);
+    buildCampaignRecipientSnapshot($c);
     (new PumpCampaigns)->handle();
     $r = $c->recipients()->where('email', 'success@example.test')->first();
 
