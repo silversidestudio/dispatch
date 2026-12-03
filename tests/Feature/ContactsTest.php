@@ -111,6 +111,8 @@ it('imports through a queued mapping workflow with validation duplicates and ret
     expect($i->rejected)->toBe(1);
     expect(DB::table('notifications')->where('notifiable_id', $u->id)->where('event_key', "contact-import.completed:$i->id")->exists())->toBeTrue();
     expect(Contact::count())->toBe(2);
+    $existing = Contact::where('email', 'existing@example.test')->first();
+    expect($list->contacts()->where('contacts.id', $existing->id)->exists())->toBeTrue();
     $new = Contact::where('email', 'new@example.test')->first();
     expect($new->eligibility)->toBe('csv_import');
     expect(app(EligibilityService::class)->eligible($new))->toBeTrue();

@@ -46,15 +46,31 @@ class ImportController extends Controller
         Gate::authorize('view', $organisation);
         abort_unless($import->organisation_id === $organisation->id, 404);
         [$headers,$rows] = Storage::exists($import->path) ? app(CsvImportService::class)->sample($import->path) : [$import->headers, []];
-        $sample = array_map(function ($row) use ($organisation, $headers) {
-            $emails = array_filter($row, fn ($v) => filter_var($v, FILTER_VALIDATE_EMAIL));
-
-            return ['values' => $row, 'potential_duplicate' => Contact::where('organisation_id', $organisation->id)->whereIn('email', array_map(fn ($s) => strtolower(trim($s)), $emails))->exists(), 'column_count_valid' => count($row) === count($headers)];
-        }, array_slice($rows, 0, 10));
+        $rows = array_slice($rows, 0, 10);
+        $sampleEmails = collect($rows)
+            ->flatten()
+            ->filter(fn ($value) => filter_var(trim((string) $value), FILTER_VALIDATE_EMAIL))
+            ->map(fn ($email) => strtolower(trim((string) $email)))
+            ->unique()
+            ->values();
+        $contactMatches = Contact::withTrashed()
+            ->where('organisation_id', $organisation->id)
+            ->whereIn('email', $sampleEmails)
+            ->with('lists:id')
+            ->get(['id', 'email', 'deleted_at'])
+            ->mapWithKeys(fn (Contact $contact) => [strtolower(trim($contact->email)) => [
+                'deleted' => $contact->trashed(),
+                'list_ids' => $contact->lists->pluck('id')->map(fn ($id) => (int) $id)->all(),
+            ]])
+            ->all();
+        $sample = array_map(fn ($row) => [
+            'values' => $row,
+            'column_count_valid' => count($row) === count($headers),
+        ], $rows);
 
         $selectedList = $import->mailing_list_id ? MailingList::where('organisation_id', $organisation->id)->find($import->mailing_list_id) : null;
 
-        return Inertia::render('import-detail', ['company' => $organisation, 'import' => $import, 'sample' => $sample, 'lists' => MailingList::where('organisation_id', $organisation->id)->whereNull('archived_at')->orderBy('name')->get(['id', 'name']), 'selectedList' => $selectedList ? ['id' => $selectedList->id, 'name' => $selectedList->name, 'archived' => (bool) $selectedList->archived_at] : null, 'maxRows' => (int) config('dispatch.import_max_rows', 25000), 'rows' => ImportRow::where('contact_import_id', $import->id)->latest('id')->limit(30)->get(), 'canManage' => Gate::allows('manageCampaigns', $organisation)]);
+        return Inertia::render('import-detail', ['company' => $organisation, 'import' => $import, 'sample' => $sample, 'contactMatches' => $contactMatches, 'lists' => MailingList::where('organisation_id', $organisation->id)->whereNull('archived_at')->orderBy('name')->get(['id', 'name']), 'selectedList' => $selectedList ? ['id' => $selectedList->id, 'name' => $selectedList->name, 'archived' => (bool) $selectedList->archived_at] : null, 'maxRows' => (int) config('dispatch.import_max_rows', 25000), 'rows' => ImportRow::where('contact_import_id', $import->id)->latest('id')->limit(30)->get(), 'canManage' => Gate::allows('manageCampaigns', $organisation)]);
     }
 
     public function start(Request $r, Organisation $organisation, ContactImport $import)

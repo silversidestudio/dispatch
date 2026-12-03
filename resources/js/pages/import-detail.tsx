@@ -12,6 +12,7 @@ export default function ImportDetail({
     company,
     import: job,
     sample,
+    contactMatches,
     lists,
     selectedList,
     maxRows,
@@ -20,7 +21,8 @@ export default function ImportDetail({
 }: {
     company: Company;
     import: Import;
-    sample: { values: string[]; potential_duplicate: boolean; column_count_valid: boolean }[];
+    sample: { values: string[]; column_count_valid: boolean }[];
+    contactMatches: Record<string, { deleted: boolean; list_ids: number[] }>;
     lists: { id: number; name: string }[];
     selectedList: { id: number; name: string; archived: boolean } | null;
     maxRows: number;
@@ -93,7 +95,7 @@ export default function ImportDetail({
             )}
             <Panel
                 title="Preview"
-                description="Preview of the first 10 rows. Possible duplicates are flagged here; all rows are checked during import."
+                description="The first 10 rows show whether each mapped email is new, already on this list, or will be added. All rows are checked during import."
             >
                 <div className="overflow-auto">
                     <table className="w-full text-left text-sm">
@@ -116,23 +118,22 @@ export default function ImportDetail({
                                         </td>
                                     ))}
                                     <td>
-                                        {!s.column_count_valid
-                                            ? 'Column mismatch'
-                                            : f.data.mapping.email === null
-                                              ? 'Choose email column'
-                                              : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.values[f.data.mapping.email] ?? '')
-                                                ? 'Invalid mapped email'
-                                                : sample
-                                                        .slice(0, i)
-                                                        .some(
-                                                            (row) =>
-                                                                (row.values[f.data.mapping.email!] ?? '').toLowerCase() ===
-                                                                (s.values[f.data.mapping.email!] ?? '').toLowerCase(),
-                                                        )
-                                                  ? 'Duplicate in preview'
-                                                  : s.potential_duplicate
-                                                    ? 'Possible duplicate'
-                                                    : 'Ready for full check'}
+                                        {!s.column_count_valid ? (
+                                            'Column mismatch'
+                                        ) : f.data.mapping.email === null ? (
+                                            'Choose email column'
+                                        ) : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.values[f.data.mapping.email] ?? '') ? (
+                                            'Invalid mapped email'
+                                        ) : sample.slice(0, i).some((row) => (row.values[f.data.mapping.email!] ?? '').trim().toLowerCase() === (s.values[f.data.mapping.email!] ?? '').trim().toLowerCase()) ? (
+                                            'Duplicate in preview'
+                                        ) : (() => {
+                                              const email = (s.values[f.data.mapping.email!] ?? '').trim().toLowerCase();
+                                              const contact = contactMatches[email];
+                                              if (contact?.deleted) return 'Recently deleted · restore first';
+                                              if (!contact) return 'New contact · will be added';
+                                              const listId = Number(f.data.mailing_list_id);
+                                              return listId && contact.list_ids.includes(listId) ? 'Already on this list' : 'Existing contact · will be added';
+                                          })()}
                                     </td>
                                 </tr>
                             ))}
