@@ -112,7 +112,7 @@ class WebhookService
                 $a->update(['outcome' => 'accepted', 'finished_at' => now(), 'provider_message_id' => $e['provider_message_id'], 'diagnostic_code' => 'confirmed_by_signed_event']);
                 $r->update(['status' => 'accepted', 'provider_message_id' => $e['provider_message_id']]);
             }
-            $rank = ['queued' => 0, 'processed' => 1, 'deferred' => 2, 'delivered' => 3, 'blocked' => 4, 'dropped' => 4, 'bounce' => 5];
+            $rank = ['queued' => 0, 'processed' => 1, 'deferred' => 2, 'delivered' => 3, 'blocked' => 4, 'dropped' => 4, 'bounce' => 5, 'spamreport' => 6, 'unsubscribe' => 6, 'group_unsubscribe' => 6];
             $status = $r->delivery_status;
             if (isset($rank[$type]) && ($rank[$type] > ($rank[$status] ?? 0) || ($rank[$type] === ($rank[$status] ?? 0) && (! $r->last_provider_event_at || $when->gte(Carbon::parse($r->last_provider_event_at)))))) {
                 $r->delivery_status = $type;

@@ -15,6 +15,7 @@ export default function Detail({
     campaign,
     preflight,
     stats,
+    lastSendGridFeedbackAt,
     processingStartedAt,
     recipients,
     events,
@@ -43,6 +44,7 @@ export default function Detail({
         excluded: number | null;
     };
     stats: Record<string, number | null>;
+    lastSendGridFeedbackAt: string | null;
     processingStartedAt: string | null;
     recipients: Page<{ id: number; email: string; status: string; attempt_count: number }>;
     events: Page<{ id: number; type: string; created_at: string; simulated: boolean }>;
@@ -61,8 +63,10 @@ export default function Detail({
     const acceptedCount = Number(stats.recipients_accepted ?? 0);
     const failedCount = Number(stats.failed ?? 0);
     const suppressedCount = Number(stats.suppressed_before_submission ?? 0);
+    const awaitingSendGridFeedback = Number(stats.awaiting_sendgrid_feedback ?? 0);
+    const providerOutcomesRecorded = Math.max(0, acceptedCount - awaitingSendGridFeedback);
     const liveProviderName = mode === 'smtp_live' ? 'SMTP relay' : 'SendGrid';
-    const allEligibleAccepted = eligibleCount > 0 && acceptedCount >= eligibleCount && failedCount === 0 && suppressedCount === 0;
+    const waitingForSendGridFeedback = campaign.status === 'completed' && mode === 'sendgrid_live' && awaitingSendGridFeedback > 0;
     const deliveryLabel = mode === 'sendgrid_live' ? 'Live SendGrid' : mode === 'smtp_live' ? 'Live SMTP' : canUseSimulation ? (mode === 'sendgrid_sandbox' ? 'SendGrid test' : 'Simulation') : 'Campaign activity';
     const { errors, name: appName } = usePage<SharedData>().props;
     const deliveryNotice =
@@ -110,10 +114,12 @@ export default function Detail({
         );
     };
     useEffect(() => {
-        if (!['scheduled', 'processing'].includes(campaign.status)) return;
-        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'recipients', 'events', 'history'] }), 5000);
+        const providerFeedbackPending = mode === 'sendgrid_live' && awaitingSendGridFeedback > 0;
+        if (!['scheduled', 'processing'].includes(campaign.status) && !providerFeedbackPending) return;
+        const interval = ['scheduled', 'processing'].includes(campaign.status) ? 5000 : 15000;
+        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'lastSendGridFeedbackAt', 'recipients', 'events', 'history'] }), interval);
         return () => clearInterval(t);
-    }, [campaign.status]);
+    }, [campaign.status, mode, awaitingSendGridFeedback]);
     useEffect(() => {
         if (!canUseBi || !biImport || biImport.status === 'completed' && biImport.eligibility_status === 'complete' || biImport.status === 'failed' || biImport.eligibility_status === 'failed') return;
         const timer = setInterval(() => router.reload({ only: ['biImport', 'biOps'] }), 3000);
@@ -122,7 +128,7 @@ export default function Detail({
     return (
         <Workspace
             title={campaign.name}
-            subtitle={`${readableLabel(campaign.status)} · ${deliveryLabel} · ${campaign.subject}`}
+            subtitle={`${waitingForSendGridFeedback ? 'Awaiting SendGrid delivery results' : readableLabel(campaign.status)} · ${deliveryLabel} · ${campaign.subject}`}
             actions={
                 canManageCampaign && (
                     <div className="flex flex-wrap gap-2">
@@ -226,11 +232,11 @@ export default function Detail({
                             </p>
                             <p className="text-sm">
                                 {mode === 'simulation' ? (
-                                    <>{Number(stats.processed ?? 0).toLocaleString()} of {eligibleCount.toLocaleString()} recipients processed · {Number(stats.queued_for_horizon ?? 0).toLocaleString()} currently queued or retrying · {Number(stats.not_yet_queued ?? 0).toLocaleString()} waiting for the next queue batch · {Number(stats.submitting ?? 0).toLocaleString()} jobs in progress.</>
+                                    <>Snapshot: {eligibleCount.toLocaleString()} eligible recipients · {Number(stats.processed ?? 0).toLocaleString()} simulated outcomes recorded · {Number(stats.handed_to_horizon ?? 0).toLocaleString()} recipient jobs handed to Horizon · {Number(stats.queued_for_horizon ?? 0).toLocaleString()} currently queued or retrying · {Number(stats.not_yet_queued ?? 0).toLocaleString()} waiting for the next queue batch · {Number(stats.submitting ?? 0).toLocaleString()} jobs in progress.</>
                                 ) : mode === 'sendgrid_sandbox' ? (
-                                    <>{Number(stats.sandbox_validated ?? 0).toLocaleString()} of {eligibleCount.toLocaleString()} requests validated by SendGrid sandbox · {Number(stats.queued_for_horizon ?? 0).toLocaleString()} currently queued · {Number(stats.not_yet_queued ?? 0).toLocaleString()} waiting for the next queue batch.</>
+                                    <>Snapshot: {eligibleCount.toLocaleString()} eligible recipients · {Number(stats.sandbox_validated ?? 0).toLocaleString()} requests validated by SendGrid sandbox · {Number(stats.handed_to_horizon ?? 0).toLocaleString()} recipient jobs handed to Horizon · {Number(stats.queued_for_horizon ?? 0).toLocaleString()} currently queued · {Number(stats.not_yet_queued ?? 0).toLocaleString()} waiting for the next queue batch.</>
                                 ) : (
-                                    <>{acceptedCount.toLocaleString()} of {eligibleCount.toLocaleString()} recipient submissions accepted by {liveProviderName} · {Number(stats.queued_for_horizon ?? 0).toLocaleString()} currently queued or retrying · {Number(stats.not_yet_queued ?? 0).toLocaleString()} waiting for the next queue batch or retry · {Number(stats.submitting ?? 0).toLocaleString()} submission requests in progress.</>
+                                    <>Snapshot: {eligibleCount.toLocaleString()} eligible recipients · {Number(stats.handed_to_horizon ?? 0).toLocaleString()} recipient jobs handed to Horizon · {Number(stats.queued_for_horizon ?? 0).toLocaleString()} currently queued or retrying · {Number(stats.not_yet_queued ?? 0).toLocaleString()} waiting for the next queue batch or retry · {Number(stats.submitting ?? 0).toLocaleString()} submitting · {acceptedCount.toLocaleString()} accepted by {liveProviderName}.</>
                                 )}
                             </p>
                             <p className="text-muted-foreground text-xs">
@@ -238,7 +244,9 @@ export default function Detail({
                                     ? 'Simulation runs inside the application and does not send to SendGrid. The queue count is remaining work, not a cumulative count; it falls as jobs finish. Updates appear automatically.'
                                     : mode === 'sendgrid_sandbox'
                                       ? 'Sandbox validation does not deliver messages to recipients. Updates appear automatically while requests are being checked.'
-                                      : `This status updates automatically until every recipient has a final submission outcome. Accepted by ${liveProviderName} means the provider accepted the request; delivery feedback is reported separately.`}
+                                    : mode === 'sendgrid_live'
+                                      ? 'This status updates automatically. SendGrid acceptance confirms it took the request; the panel stays active until each accepted recipient has a final delivery result.'
+                                      : `This status updates automatically until every recipient has a final submission outcome. Accepted by ${liveProviderName} means the provider accepted the request; relay delivery feedback is reported separately.`}
                             </p>
                             {mode !== 'simulation' && stats.submission_limit_per_minute != null && (
                                 <p className="text-muted-foreground text-xs">Provider submission limit: up to {Number(stats.submission_limit_per_minute).toLocaleString()} requests per minute for this workspace. Deferred attempts will retry automatically.</p>
@@ -250,8 +258,11 @@ export default function Detail({
                                 <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
                                     {[
                                         ['Submission attempts', stats.submission_attempts, 'Includes retries'],
+                                        ['Recipient jobs handed to Horizon', stats.handed_to_horizon, 'Cumulative distinct recipients'],
+                                        ['Currently queued', stats.queued_for_horizon, 'Remaining or retrying'],
                                         ['Accepted by provider', stats.recipients_accepted, 'Submission acknowledged'],
                                         ['Delivered', stats.recipients_delivered, 'Receiving server accepted'],
+                                        ...(mode === 'sendgrid_live' ? [['Awaiting final result', stats.awaiting_sendgrid_feedback, 'SendGrid feedback still expected']] : []),
                                         ['Deferred', stats.recipients_deferred_by_provider, 'Provider reported'],
                                         ['Bounced', stats.recipients_bounced, 'Provider reported'],
                                         ['Blocked', stats.recipients_blocked, 'Provider or sender policy'],
@@ -276,28 +287,52 @@ export default function Detail({
                 </div>
             )}
             {campaign.status === 'completed' && (
-                <div className="mb-5 flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4" role="status">
-                    <CircleCheckBig aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-emerald-700 dark:text-emerald-300" />
-                    <div className="space-y-1">
+                <div className={`mb-5 flex items-start gap-3 rounded-xl border p-4 ${waitingForSendGridFeedback ? 'border-amber-500/30 bg-amber-500/10' : 'border-emerald-500/30 bg-emerald-500/10'}`} role="status">
+                    {waitingForSendGridFeedback ? (
+                        <LoaderCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 animate-spin text-amber-700 dark:text-amber-300" />
+                    ) : (
+                        <CircleCheckBig aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-emerald-700 dark:text-emerald-300" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
                         <p className="font-semibold">
-                            {mode === 'simulation' && canUseSimulation
-                                ? 'Simulation completed'
-                                : mode === 'sendgrid_sandbox'
-                                  ? 'SendGrid sandbox checks finished'
-                                  : mode === 'sendgrid_live'
-                                    ? allEligibleAccepted ? 'All eligible submissions accepted by SendGrid' : 'SendGrid submission run finished'
-                                    : mode === 'smtp_live'
-                                      ? allEligibleAccepted ? 'All eligible submissions accepted by the SMTP relay' : 'SMTP submission run finished'
-                                      : 'Campaign processing completed'}
+                            {waitingForSendGridFeedback
+                                ? 'Waiting for SendGrid delivery results'
+                                : mode === 'simulation' && canUseSimulation
+                                  ? 'Simulation completed'
+                                  : mode === 'sendgrid_sandbox'
+                                    ? 'SendGrid sandbox checks finished'
+                                    : mode === 'sendgrid_live'
+                                      ? 'SendGrid delivery results complete'
+                                      : mode === 'smtp_live'
+                                        ? 'SMTP submission run finished'
+                                        : 'Campaign processing completed'}
                         </p>
-                        <p className="text-sm">
-                            {processingStartedAt && <>Started {new Date(processingStartedAt).toLocaleString()} · </>}
-                            Finished {campaign.completed_at ? new Date(campaign.completed_at).toLocaleString() : '—'}.
-                        </p>
-                        {mode === 'simulation' && canUseSimulation && <p className="text-muted-foreground text-xs">Simulation results are shown below. No messages were sent to an external provider.</p>}
-                        {mode === 'sendgrid_sandbox' && <p className="text-muted-foreground text-xs">{Number(stats.sandbox_validated ?? 0).toLocaleString()} of {eligibleCount.toLocaleString()} requests validated. Sandbox checks do not send messages to recipients.</p>}
-                        {mode === 'sendgrid_live' && <p className="text-muted-foreground text-xs">{acceptedCount.toLocaleString()} of {eligibleCount.toLocaleString()} accepted by SendGrid · {failedCount.toLocaleString()} failed · {suppressedCount.toLocaleString()} suppressed before submission. Provider acceptance is not confirmation of delivery; later delivery feedback appears in the results below.</p>}
-                        {mode === 'smtp_live' && <p className="text-muted-foreground text-xs">{acceptedCount.toLocaleString()} of {eligibleCount.toLocaleString()} accepted by the SMTP relay · {failedCount.toLocaleString()} failed · {suppressedCount.toLocaleString()} suppressed before submission. Provider acceptance is not confirmation of delivery; later delivery feedback appears in the results below.</p>}
+                        {mode === 'sendgrid_live' ? (
+                            <>
+                                <p className="text-sm">
+                                    {waitingForSendGridFeedback
+                                        ? `${providerOutcomesRecorded.toLocaleString()} of ${acceptedCount.toLocaleString()} accepted submissions have a final outcome · ${awaitingSendGridFeedback.toLocaleString()} awaiting SendGrid feedback.`
+                                        : `${acceptedCount.toLocaleString()} accepted by SendGrid · ${Number(stats.recipients_delivered ?? 0).toLocaleString()} delivered to receiving servers · ${Number(stats.recipients_bounced ?? 0).toLocaleString()} bounced · ${Number(stats.recipients_blocked ?? 0).toLocaleString()} blocked · ${Number(stats.recipients_dropped ?? 0).toLocaleString()} dropped · ${Number(stats.recipients_complained ?? 0).toLocaleString()} complaints · ${Number(stats.recipients_unsubscribed ?? 0).toLocaleString()} unsubscribed · ${failedCount.toLocaleString()} failed · ${suppressedCount.toLocaleString()} suppressed before submission.`}
+                                </p>
+                                {waitingForSendGridFeedback && <p className="text-muted-foreground text-xs">SendGrid has accepted these messages. This panel turns green when final delivery results arrive. If the waiting count does not clear, check the SendGrid event webhook.</p>}
+                                <p className="text-muted-foreground text-xs">
+                                    {processingStartedAt && <>Sending started {new Date(processingStartedAt).toLocaleString()} · </>}
+                                    {campaign.completed_at && <>Submission queue finished {new Date(campaign.completed_at).toLocaleString()}</>}
+                                    {lastSendGridFeedbackAt && <> · Latest SendGrid event {new Date(lastSendGridFeedbackAt).toLocaleString()}</>}.
+                                </p>
+                                <p className="text-muted-foreground text-xs">Delivered means the receiving mail server accepted the message; it does not confirm inbox placement. Open and click events may arrive later and do not affect this completion status.</p>
+                            </>
+                        ) : (
+                            <>
+                                <p className="text-sm">
+                                    {processingStartedAt && <>Started {new Date(processingStartedAt).toLocaleString()} · </>}
+                                    Finished {campaign.completed_at ? new Date(campaign.completed_at).toLocaleString() : '—'}.
+                                </p>
+                                {mode === 'simulation' && canUseSimulation && <p className="text-muted-foreground text-xs">Simulation results are shown below. No messages were sent to an external provider.</p>}
+                                {mode === 'sendgrid_sandbox' && <p className="text-muted-foreground text-xs">{Number(stats.sandbox_validated ?? 0).toLocaleString()} of {eligibleCount.toLocaleString()} requests validated. Sandbox checks do not send messages to recipients.</p>}
+                                {mode === 'smtp_live' && <p className="text-muted-foreground text-xs">{acceptedCount.toLocaleString()} of {eligibleCount.toLocaleString()} accepted by the SMTP relay · {failedCount.toLocaleString()} failed · {suppressedCount.toLocaleString()} suppressed before submission. Provider acceptance is not confirmation of delivery.</p>}
+                            </>
+                        )}
                     </div>
                 </div>
             )}

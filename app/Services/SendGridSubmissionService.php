@@ -73,7 +73,7 @@ class SendGridSubmissionService
                 return null;
             }
             if (! $eligible) {
-                $r->update(['status' => 'suppressed', 'queue_reserved_at' => null]);
+                $r->update(['status' => 'suppressed', 'delivery_status' => 'suppressed', 'queue_reserved_at' => null]);
                 app(CampaignService::class)->event($r, 'suppressed', 'suppressed-'.$r->id);
 
                 return null;
@@ -188,6 +188,15 @@ class SendGridSubmissionService
             $next = $status === 'deferred' ? now()->addSeconds(max($result->retryAfter ?? 0, min(900, 5 * (2 ** min(7, $a->number))) + random_int(0, 10))) : null;
             $r->update([
                 'status' => $status,
+                'delivery_status' => match ($outcome) {
+                    'accepted' => 'accepted',
+                    'rejected' => 'rejected',
+                    'deferred' => 'deferred',
+                    'sandbox_validated' => 'sandbox_validated',
+                    'not_submitted' => 'not_submitted',
+                    'uncertain' => 'uncertain',
+                    default => 'failed',
+                },
                 'provider_message_id' => $result->messageId,
                 'next_attempt_at' => $next,
                 'queue_reserved_at' => $next ? now() : null,

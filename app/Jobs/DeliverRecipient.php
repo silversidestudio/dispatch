@@ -65,7 +65,7 @@ class DeliverRecipient implements ShouldQueue
                 return;
             }
             if (! $eligible || Suppression::where('organisation_id', $r->organisation_id)->where('email', strtolower(trim($r->email)))->exists()) {
-                $r->update(['status' => 'suppressed', 'queue_reserved_at' => null]);
+                $r->update(['status' => 'suppressed', 'delivery_status' => 'suppressed', 'queue_reserved_at' => null]);
                 $service->event($r, 'suppressed', 'suppressed-'.$r->id);
 
                 return;

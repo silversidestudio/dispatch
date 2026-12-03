@@ -188,6 +188,9 @@ class CampaignController extends Controller
             'campaign' => $campaign,
             'preflight' => app(CampaignService::class)->preflight($campaign),
             'stats' => $stats,
+            'lastSendGridFeedbackAt' => ($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live'
+                ? $campaign->recipients()->whereNotNull('last_provider_event_at')->max('last_provider_event_at')
+                : null,
             'processingStartedAt' => $processingStartedAt,
             'recipients' => $campaign->recipients()->orderBy('id')->paginate(25)->withQueryString(),
             'events' => DeliveryEvent::where('organisation_id', $organisation->id)->where('campaign_id', $campaign->id)->latest('id')->paginate($eventsPerPage, ['*'], 'events_page')->withQueryString(),
@@ -225,6 +228,13 @@ class CampaignController extends Controller
             ->whereNotNull('queue_reserved_at')
             ->count();
         $provider = $c->snapshot['provider'] ?? 'sendgrid';
+        $deliveryMode = $c->snapshot['delivery_mode'] ?? $c->delivery_mode;
+        $queueProgress = $c->recipients()
+            ->selectRaw('SUM(CASE WHEN horizon_enqueued_at IS NOT NULL THEN 1 ELSE 0 END) as handed_to_horizon')
+            ->selectRaw("SUM(CASE WHEN status = 'accepted' AND delivery_status NOT IN ('delivered', 'bounce', 'blocked', 'dropped', 'rejected', 'suppressed', 'failed', 'not_submitted', 'spamreport', 'unsubscribe', 'group_unsubscribe') THEN 1 ELSE 0 END) as awaiting_sendgrid_feedback")
+            ->first();
+        $handedToHorizon = (int) ($queueProgress->handed_to_horizon ?? 0);
+        $awaitingSendGridFeedback = $deliveryMode === 'sendgrid_live' ? (int) ($queueProgress->awaiting_sendgrid_feedback ?? 0) : 0;
         $submissionLimit = in_array($provider, ['sendgrid', 'smtp'], true)
             ? (int) config("dispatch.$provider.per_minute", 30)
             : null;
@@ -242,9 +252,11 @@ class CampaignController extends Controller
             'api_acceptances' => (int) ($recipientStates['accepted'] ?? 0),
             'submission_attempts' => (int) ($attemptStats->attempts ?? 0),
             'queued_for_horizon' => $queuedRecipients,
+            'handed_to_horizon' => $handedToHorizon,
             'not_yet_queued' => max(0, $waitingRecipients - $queuedRecipients),
             'submission_limit_per_minute' => $submissionLimit,
             'recipients_accepted' => (int) ($recipientStates['accepted'] ?? 0),
+            'awaiting_sendgrid_feedback' => $awaitingSendGridFeedback,
             'recipients_delivered' => (int) ($providerEvents['delivered'] ?? 0),
             'recipients_deferred_by_provider' => (int) ($providerEvents['deferred'] ?? 0),
             'recipients_bounced' => (int) ($providerEvents['bounce'] ?? 0) + (int) ($providerEvents['hard_bounce'] ?? 0),

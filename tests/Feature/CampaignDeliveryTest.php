@@ -79,11 +79,13 @@ it('builds audience snapshots in resumable batches and queues recipients in imme
 
     (new QueueCampaignRecipients($campaign->id))->handle();
     expect($campaign->recipients()->whereNotNull('queue_reserved_at')->count())->toBe(2);
+    expect($campaign->recipients()->whereNotNull('horizon_enqueued_at')->count())->toBe(2);
     Queue::assertPushed(DeliverRecipient::class, 2);
 
     (new QueueCampaignRecipients($campaign->id))->handle();
     Queue::assertPushed(DeliverRecipient::class, 3);
     expect($campaign->recipients()->whereNotNull('queue_reserved_at')->count())->toBe(3);
+    expect($campaign->recipients()->whereNotNull('horizon_enqueued_at')->count())->toBe(3);
 
     (new QueueCampaignRecipients($campaign->id))->handle();
     Queue::assertPushed(DeliverRecipient::class, 3);

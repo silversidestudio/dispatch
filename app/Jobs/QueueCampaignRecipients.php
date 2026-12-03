@@ -92,6 +92,14 @@ class QueueCampaignRecipients implements ShouldQueue
             throw $exception;
         }
 
+        // Record a cumulative, per-recipient handoff marker. It is intentionally
+        // distinct from queue_reserved_at, which represents work still in flight.
+        $campaign = Campaign::find($this->campaignId);
+        $campaign?->recipients()
+            ->whereIn('id', $recipientIds)
+            ->whereNull('horizon_enqueued_at')
+            ->update(['horizon_enqueued_at' => now()]);
+
         // Continue filling Horizon immediately in another bounded chunk. The recipient
         // workers enforce SendGrid/SMTP rate limits; this producer never calls providers.
         if ($recipientIds->count() === $batchSize) {

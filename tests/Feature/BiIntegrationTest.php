@@ -1,8 +1,8 @@
 <?php
 
 use App\Jobs\ImportBiListPage;
-use App\Jobs\DeliverRecipient;
 use App\Jobs\PumpCampaigns;
+use App\Jobs\QueueCampaignRecipients;
 use App\Jobs\SendBiSuppressionFeedback;
 use App\Models\BiFeedbackOutbox;
 use App\Models\BiListImport;
@@ -141,7 +141,7 @@ it('keeps native audience processing independent of BI availability', function (
     (new PumpCampaigns)->handle();
 
     Http::assertNothingSent();
-    Queue::assertPushed(DeliverRecipient::class);
+    Queue::assertPushed(QueueCampaignRecipients::class);
     expect($campaign->fresh()->status)->toBe('processing');
 });
 
