@@ -1,4 +1,5 @@
 import { EmailEditor } from '@/components/email-editor';
+import { CampaignWorkflow } from '@/components/campaign-workflow';
 import { Company, Field, Select } from '@/components/marketing';
 import { PlainTextAlternative } from '@/components/plain-text-alternative';
 import { Button } from '@/components/ui/button';
@@ -74,6 +75,7 @@ export default function Editor({
                     else f.post(base + '/campaigns');
                 }}
             >
+                <CampaignWorkflow status={campaign?.status === 'ready' ? 'ready' : campaign ? 'draft' : 'not_saved'} />
                 <Panel title="Campaign details">
                     <div className="grid gap-4 md:grid-cols-2">
                         <Field label="Campaign name" required value={f.data.name} change={(v) => f.setData('name', v)} />

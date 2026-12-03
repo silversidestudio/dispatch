@@ -1,4 +1,5 @@
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { CampaignWorkflow } from '@/components/campaign-workflow';
 import { DeliveryStatus } from '@/components/delivery-status';
 import { EmailPreview } from '@/components/email-preview';
 import { Company, Field, Metrics, Page, Pages, Select } from '@/components/marketing';
@@ -133,11 +134,15 @@ export default function Detail({
     const canManageCampaign = canManage && !campaign.archived_at && (canUseSimulation || mode === 'sendgrid_live' || (mode === 'smtp_live' && canUseSmtp));
     const f = useForm({ scheduled_at: '', confirmation: '' });
     const test = useForm({ email: '', mode: canUseSimulation ? 'simulation' : mode === 'smtp_live' && canUseSmtp ? 'smtp_live' : 'sendgrid_live', confirmation: 'PREPARE' });
+    const [testOptionsOpen, setTestOptionsOpen] = useState(false);
     const [link, setLink] = useState('');
     const [biLists, setBiLists] = useState<{ id: string; name: string; description: string; count: number }[]>([]);
     const [biListsLoading, setBiListsLoading] = useState(false);
     const [biListsError, setBiListsError] = useState('');
     const biImportForm = useForm({ list_id: '' });
+    useEffect(() => {
+        if (Object.keys(test.errors).length > 0) setTestOptionsOpen(true);
+    }, [test.errors]);
     useEffect(() => {
         if (!canUseBi || campaign.status !== 'draft' || campaign.snapshot) return;
         setBiListsLoading(true);
@@ -346,12 +351,25 @@ export default function Detail({
                 </div>
             )}
             {canManageCampaign && (
-                <Panel
-                    title="Test this campaign"
-                    description={canUseSimulation ? `Create a separate draft for one existing eligible contact. Simulation stays in ${appName}. SendGrid test mode checks the request but does not deliver an email.` : 'Prepare a separate live campaign for one existing eligible contact. It sends a real email only after you review it and confirm scheduling.'}
-                >
+                <section className="bg-card min-w-0 rounded-2xl border p-5 shadow-xs md:p-6">
+                    <Collapsible open={testOptionsOpen} onOpenChange={setTestOptionsOpen}>
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0">
+                                <h2 className="font-semibold tracking-tight">Test this campaign</h2>
+                                <p className="text-muted-foreground mt-1 text-sm">
+                                    {canUseSimulation ? `Create a separate draft for one existing eligible contact. Simulation stays in ${appName}. SendGrid test mode checks the request but does not deliver an email.` : 'Prepare a separate live campaign for one existing eligible contact. It sends a real email only after you review it and confirm scheduling.'}
+                                </p>
+                            </div>
+                            <CollapsibleTrigger asChild>
+                                <Button variant="ghost" size="sm" className="group shrink-0">
+                                    {testOptionsOpen ? 'Hide test options' : 'Show test options'}
+                                    <ChevronDown className="transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+                                </Button>
+                            </CollapsibleTrigger>
+                        </div>
+                        <CollapsibleContent>
                     <form
-                        className="grid items-end gap-3 md:grid-cols-3"
+                        className="mt-5 grid items-end gap-3 md:grid-cols-3"
                         onSubmit={(e) => {
                             e.preventDefault();
                             test.post(base + '/prepare-test');
@@ -376,42 +394,12 @@ export default function Detail({
                         <Button disabled={test.processing}>{canUseSimulation ? 'Create test draft' : 'Prepare live test'}</Button>
                         <Errors errors={test.errors} />
                     </form>
-                </Panel>
+                        </CollapsibleContent>
+                    </Collapsible>
+                </section>
             )}
             {!campaign.snapshot && ['draft', 'ready'].includes(campaign.status) && (
-                <section className="bg-card mb-5 rounded-xl border p-4" aria-label="Campaign workflow">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                                <h2 className="font-semibold">Campaign workflow</h2>
-                                <span className="bg-primary/10 text-primary rounded-full px-2.5 py-1 text-xs font-medium">Step 3 of 4 · Review</span>
-                            </div>
-                            <p className="text-muted-foreground mt-1 text-sm">Check the sender, audience and email below before scheduling.</p>
-                        </div>
-                        <Button asChild size="sm" variant="outline">
-                            <a href="#email-preview">Review email preview</a>
-                        </Button>
-                    </div>
-                    <ol className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Campaign steps">
-                        {['Draft', 'Preview', 'Review', 'Schedule'].map((step, index) => {
-                            const current = index === 2;
-
-                            return (
-                                <li
-                                    key={step}
-                                    aria-current={current ? 'step' : undefined}
-                                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-sm ${current ? 'border-primary bg-primary/5 text-foreground font-medium' : 'text-muted-foreground bg-muted/20 border-border'}`}
-                                >
-                                    <span className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs ${current ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
-                                        {index + 1}
-                                    </span>
-                                    <span>{step}</span>
-                                    {current && <span className="text-primary ml-auto text-xs">Current</span>}
-                                </li>
-                            );
-                        })}
-                    </ol>
-                </section>
+                <CampaignWorkflow status={campaign.status === 'ready' ? 'ready' : 'draft'} previewHref="#email-preview" />
             )}
             <Panel title="Final campaign review">
                 <div
