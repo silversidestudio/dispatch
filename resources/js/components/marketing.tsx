@@ -107,13 +107,13 @@ export function Pages<T>({ page }: { page: Page<T> }) {
         </div>
     );
 }
-export function Metrics({ data }: { data: Record<string, number> }) {
+export function Metrics({ data }: { data: Record<string, number | null> }) {
     return (
         <div className="grid gap-4 sm:grid-cols-3 xl:grid-cols-4">
             {Object.entries(data).map(([key, value]) => (
                 <div key={key} className="bg-card rounded-xl border p-5">
                     <p className="text-muted-foreground text-sm">{readableLabel(key)}</p>
-                    <p className="mt-3 text-3xl font-semibold tabular-nums">{value.toLocaleString()}</p>
+                    <p className="mt-3 text-3xl font-semibold tabular-nums">{value == null ? '—' : value.toLocaleString()}</p>
                 </div>
             ))}
         </div>

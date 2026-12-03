@@ -42,7 +42,7 @@ export default function Detail({
         eligible: number | null;
         excluded: number | null;
     };
-    stats: Record<string, number>;
+    stats: Record<string, number | null>;
     processingStartedAt: string | null;
     recipients: Page<{ id: number; email: string; status: string; attempt_count: number }>;
     events: Page<{ id: number; type: string; created_at: string; simulated: boolean }>;
@@ -361,7 +361,7 @@ export default function Detail({
                 )}
             </Panel>
             {(canUseSimulation || mode !== 'simulation') && <Metrics data={stats} />}
-            {canUseSimulation && campaign.delivery_mode === 'simulation' && stats.eligible_at_snapshot > 0 && (
+            {canUseSimulation && campaign.delivery_mode === 'simulation' && (stats.eligible_at_snapshot ?? 0) > 0 && (
                 <Panel title="Simulation results" description={`Each contact is counted once, even if ${appName} made more than one attempt.`}>
                     <div className="space-y-4">
                         {[
@@ -374,14 +374,14 @@ export default function Detail({
                                 <div className="mb-2 flex justify-between">
                                     <span>{label}</span>
                                     <span>
-                                        {value} / {stats.eligible_at_snapshot}
+                                        {Number(value ?? 0)} / {Number(stats.eligible_at_snapshot ?? 0)}
                                     </span>
                                 </div>
                                 <progress
                                     aria-label={String(label)}
                                     className="accent-primary h-2 w-full"
                                     value={Number(value)}
-                                    max={stats.eligible_at_snapshot}
+                                    max={Number(stats.eligible_at_snapshot ?? 0)}
                                 />
                             </div>
                         ))}
