@@ -82,7 +82,6 @@ export default function Detail({
               { label: 'Recipient jobs handed to Horizon', value: Number(stats.handed_to_horizon ?? 0), detail: 'Cumulative unique recipients' },
               { label: 'Queued or retrying now', value: Number(stats.queued_for_horizon ?? 0) },
               { label: 'Waiting for the next queue batch', value: Number(stats.not_yet_queued ?? 0) },
-              { label: 'Jobs currently running', value: Number(stats.submitting ?? 0) },
               { label: 'Accepted in simulation', value: Number(stats.recipients_accepted ?? 0) },
               { label: 'Failed', value: failedCount },
               { label: 'Suppressed before processing', value: suppressedCount },
