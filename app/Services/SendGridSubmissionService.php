@@ -35,7 +35,7 @@ class SendGridSubmissionService
             }
             $contact = Contact::where('organisation_id', $c->organisation_id)->lockForUpdate()->find($r->contact_id);
             if (! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligible($contact)) {
-                $r->update(['status' => 'suppressed']);
+                $r->update(['status' => 'suppressed', 'queue_reserved_at' => null]);
                 app(CampaignService::class)->event($r, 'suppressed', 'suppressed-'.$r->id);
 
                 return null;
@@ -44,12 +44,13 @@ class SendGridSubmissionService
             $block = ($c->snapshot['delivery_mode'] ?? '') === 'sendgrid_live' ? $pilot->blockReason($r->email, $c->organisation_id) : null;
             if ($block) {
                 $c->update(['status' => 'paused', 'paused_from' => 'processing']);
+                $r->update(['queue_reserved_at' => null]);
                 AuditLog::record('campaign.pilot_blocked', $c->organisation_id, ['campaign_id' => $c->id, 'diagnostic' => $block]);
 
                 return null;
             }
             if (app(ProviderReadiness::class)->errors($c, true)) {
-                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinute()]);
+                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinute(), 'queue_reserved_at' => null]);
 
                 return null;
             }
@@ -62,13 +63,13 @@ class SendGridSubmissionService
                 return true;
             });
             if (! $allowed) {
-                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addSeconds(max(5, RateLimiter::availableIn($rateKey)))]);
+                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addSeconds(max(5, RateLimiter::availableIn($rateKey))), 'queue_reserved_at' => null]);
 
                 return null;
             }
             $number = $r->attempt_count + 1;
             $a = DeliveryAttempt::create(['organisation_id' => $r->organisation_id, 'campaign_recipient_id' => $r->id, 'number' => $number, 'provider' => 'sendgrid', 'correlation_id' => (string) Str::uuid(), 'outcome' => 'submitting', 'provider_message_id' => '', 'started_at' => now()]);
-            $r->update(['status' => 'submitting', 'attempt_count' => $number, 'next_attempt_at' => null]);
+            $r->update(['status' => 'submitting', 'attempt_count' => $number, 'next_attempt_at' => null, 'queue_reserved_at' => null]);
 
             return $a;
         });
@@ -134,7 +135,7 @@ class SendGridSubmissionService
                 $status = 'failed';
             }
             $next = $status === 'deferred' ? now()->addSeconds(max($result->retryAfter ?? 0, min(900, 5 * (2 ** min(7, $a->number))) + random_int(0, 10))) : null;
-            $r->update(['status' => $status, 'provider_message_id' => $result->messageId, 'next_attempt_at' => $next]);
+            $r->update(['status' => $status, 'provider_message_id' => $result->messageId, 'next_attempt_at' => $next, 'queue_reserved_at' => null]);
             DeliveryEvent::firstOrCreate(['event_key' => 'sendgrid-attempt-'.$a->id], ['organisation_id' => $r->organisation_id, 'campaign_id' => $r->campaign_id, 'campaign_recipient_id' => $r->id, 'delivery_attempt_id' => $a->id, 'type' => $outcome, 'provider' => 'sendgrid', 'simulated' => $c->snapshot['delivery_mode'] !== 'sendgrid_live', 'occurred_at' => now(), 'provider_message_id' => $result->messageId, 'metadata' => ['http_status' => $result->httpStatus, 'diagnostic' => $result->diagnostic]]);
             if ($result->diagnostic === 'provider_authentication_failed' || str_starts_with($result->diagnostic ?? '', 'pilot_')) {
                 if ($c->status === 'processing') {

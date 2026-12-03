@@ -158,9 +158,15 @@ class CampaignController extends Controller
         ]);
         $eventsPerPage = (int) ($filters['events_per_page'] ?? 10);
         $historyPerPage = (int) ($filters['history_per_page'] ?? 10);
-        $stats = $this->stats($campaign);
+        $progressStats = $this->stats($campaign);
+        $stats = $progressStats;
+        $processingStartedAt = AuditLog::where('organisation_id', $organisation->id)
+            ->where('action', 'campaign.processing')
+            ->where('metadata->campaign_id', $campaign->id)
+            ->orderBy('id')
+            ->value('created_at');
         if (($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) !== 'simulation') {
-            $stats = ['original_audience' => $campaign->audience_count, 'eligible_recipients' => $campaign->recipients()->count(), 'excluded' => $campaign->excluded_count, 'provider_attempts' => $stats['simulated_attempts'], 'api_acceptances' => $campaign->recipients()->where('status', 'accepted')->count(), 'uncertain' => $campaign->recipients()->where('status', 'uncertain')->count(), 'sandbox_validated' => $campaign->recipients()->where('status', 'sandbox_validated')->count()];
+            $stats = ['original_audience' => (int) $campaign->audience_count, 'eligible_recipients' => (int) $progressStats['snapshot_eligible'], 'excluded' => (int) $campaign->excluded_count, 'provider_attempts' => $progressStats['submission_attempts'], 'api_acceptances' => $progressStats['recipients_accepted'], 'uncertain' => (int) ($progressStats['uncertain'] ?? 0), 'sandbox_validated' => (int) ($progressStats['sandbox_validated'] ?? 0)];
         }
 
         return Inertia::render('campaign-detail', [
@@ -168,6 +174,8 @@ class CampaignController extends Controller
             'campaign' => $campaign,
             'preflight' => app(CampaignService::class)->preflight($campaign),
             'stats' => $stats,
+            'progressStats' => $progressStats,
+            'processingStartedAt' => $processingStartedAt,
             'recipients' => $campaign->recipients()->orderBy('id')->paginate(25)->withQueryString(),
             'events' => DeliveryEvent::where('organisation_id', $organisation->id)->where('campaign_id', $campaign->id)->latest('id')->paginate($eventsPerPage, ['*'], 'events_page')->withQueryString(),
             'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->campaign_id', $campaign->id)->orderByDesc('id')->paginate($historyPerPage, ['*'], 'history_page')->withQueryString(),
@@ -181,10 +189,46 @@ class CampaignController extends Controller
     public function stats(Campaign $c): array
     {
         $r = $c->recipients();
-        $total = $r->count();
+        $states = (clone $r)->selectRaw('status, COUNT(*) as aggregate')->groupBy('status')->pluck('aggregate', 'status');
+        $recipientTotal = (int) $states->sum();
+        $snapshotEligible = (int) $c->recipient_snapshot_eligible;
+        if ($snapshotEligible === 0 && $c->recipient_snapshot_status === 'complete' && $recipientTotal > 0) {
+            $snapshotEligible = $recipientTotal;
+        }
         $attempts = DeliveryAttempt::where('organisation_id', $c->organisation_id)->whereIn('campaign_recipient_id', $c->recipients()->select('id'));
+        $accepted = (int) ($states['accepted'] ?? 0);
+        $awaitingFeedback = (clone $r)->where('status', 'accepted')->where(fn ($q) => $q->whereNull('delivery_status')->orWhereNotIn('delivery_status', ['delivered', 'bounce', 'blocked', 'dropped']))->count();
 
-        return ['audience_at_snapshot' => $c->audience_count, 'suppressed_at_snapshot' => $c->snapshot['suppressed_at_snapshot'] ?? 0, 'other_ineligible_at_snapshot' => $c->snapshot['other_ineligible_at_snapshot'] ?? 0, 'eligible_at_snapshot' => $total, 'excluded_at_snapshot' => $c->excluded_count, 'simulated_attempts' => (clone $attempts)->count(), 'simulated_acceptances' => (clone $r)->where('status', 'accepted')->count(), 'failed' => (clone $r)->where('status', 'failed')->count(), 'suppressed_before_submission' => (clone $r)->where('status', 'suppressed')->count(), 'retries' => (clone $attempts)->where('number', '>', 1)->count(), 'pending_or_deferred' => (clone $r)->whereIn('status', ['pending', 'deferred'])->count()];
+        return [
+            'audience_at_snapshot' => (int) $c->audience_count,
+            'snapshot_processed' => (int) $c->recipient_snapshot_processed,
+            'snapshot_eligible' => $snapshotEligible,
+            'snapshot_complete' => $c->recipient_snapshot_status === 'complete' ? 1 : 0,
+            'suppressed_at_snapshot' => (int) ($c->snapshot['suppressed_at_snapshot'] ?? 0),
+            'other_ineligible_at_snapshot' => (int) ($c->snapshot['other_ineligible_at_snapshot'] ?? 0),
+            'eligible_at_snapshot' => $snapshotEligible,
+            'excluded_at_snapshot' => (int) $c->excluded_count,
+            'simulated_attempts' => (clone $attempts)->count(),
+            'submission_attempts' => (clone $attempts)->count(),
+            'simulated_acceptances' => $accepted,
+            'recipients_accepted' => $accepted,
+            'awaiting_sendgrid_feedback' => $awaitingFeedback,
+            'recipients_delivered' => (clone $r)->where('delivery_status', 'delivered')->count(),
+            'recipients_deferred_by_provider' => (clone $r)->where('delivery_status', 'deferred')->count(),
+            'recipients_bounced' => (clone $r)->where('delivery_status', 'bounce')->count(),
+            'recipients_blocked' => (clone $r)->where('delivery_status', 'blocked')->count(),
+            'recipients_dropped' => (clone $r)->where('delivery_status', 'dropped')->count(),
+            'failed' => (int) ($states['failed'] ?? 0),
+            'suppressed_before_submission' => (int) ($states['suppressed'] ?? 0),
+            'retries' => (clone $attempts)->where('number', '>', 1)->count(),
+            'pending_or_deferred' => (clone $r)->whereIn('status', ['pending', 'deferred'])->count(),
+            'handed_to_horizon' => (clone $r)->whereNotNull('horizon_enqueued_at')->count(),
+            'queued_for_horizon' => (clone $r)->whereIn('status', ['pending', 'deferred'])->whereNotNull('queue_reserved_at')->count(),
+            'not_yet_queued' => (clone $r)->whereIn('status', ['pending', 'deferred'])->whereNull('queue_reserved_at')->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))->count(),
+            'submitting' => (int) ($states['submitting'] ?? 0),
+            'uncertain' => (int) ($states['uncertain'] ?? 0),
+            'sandbox_validated' => (int) ($states['sandbox_validated'] ?? 0),
+        ];
     }
 
     public function ready(Organisation $organisation, Campaign $campaign)
@@ -204,7 +248,7 @@ class CampaignController extends Controller
         $when = isset($d['scheduled_at']) ? Carbon::parse($d['scheduled_at']) : now();
         app(CampaignService::class)->schedule($campaign, $when, ($d['confirmation'] ?? '') === 'SEND');
 
-        return back()->with('success', 'Immutable recipient and content snapshot created for the selected provider mode.');
+        return back()->with('success', 'Campaign queued for preparation. The recipient snapshot will be built in the background.');
     }
 
     public function pause(Organisation $organisation, Campaign $campaign)

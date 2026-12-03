@@ -62,8 +62,8 @@ Artisan::command('development:verify {email}', function () {
 
 Artisan::command('dispatch:tick', function () {
     app(PumpCampaigns::class)->handle();
-    $this->info('Due simulation work dispatched.');
-})->purpose('Recover due scheduled campaigns and deferred simulation recipients');
+    $this->info('Due campaigns and recipient queue batches dispatched.');
+})->purpose('Recover campaign preparation and dispatch due recipient queue batches');
 Schedule::command('dispatch:tick')->everyMinute()->withoutOverlapping();
 
 Artisan::command('dispatch:recover-submissions', function () {

@@ -24,6 +24,7 @@ it('does not upgrade a legacy simulation snapshot when the default provider chan
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now());
+    buildCampaignSnapshotForTest($c->fresh());
     config(['dispatch.provider' => 'sendgrid', 'dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test', 'dispatch.sendgrid.live_enabled' => true]);
     Http::preventStrayRequests();
     (new PumpCampaigns)->handle();
@@ -135,23 +136,22 @@ it('fails production requests closed for debug HTTP or insecure cookies', functi
     $this->get('https://example.test/login')->assertOk()->assertHeader('Strict-Transport-Security', 'max-age=31536000')->assertHeader('Referrer-Policy', 'same-origin');
 });
 
-it('prepares only an eligible tenant-scoped single-recipient simulation or sandbox test without submission', function () {
+it('allows company users to prepare a live test only for an eligible tenant-scoped recipient', function () {
     Queue::fake();
     Http::preventStrayRequests();
     [$u, $o, $c] = preparedCampaign();
     $base = "/organisations/$o->id/campaigns/$c->id/prepare-test";
-    $this->actingAs($u)->post($base, ['email' => 'success@example.test', 'mode' => 'simulation', 'confirmation' => 'PREPARE'])->assertRedirect();
+    $this->actingAs($u)->post($base, ['email' => 'success@example.test', 'mode' => 'simulation', 'confirmation' => 'PREPARE'])->assertSessionHasErrors('mode');
+    $this->post($base, ['email' => 'success@example.test', 'mode' => 'sendgrid_sandbox', 'confirmation' => 'PREPARE'])->assertSessionHasErrors('mode');
+    $this->post($base, ['email' => 'success@example.test', 'mode' => 'sendgrid_live', 'confirmation' => 'PREPARE'])->assertRedirect();
     $copy = Campaign::where('organisation_id', $o->id)->latest('id')->first();
     expect($copy->id)->not->toBe($c->id);
     expect($copy->status)->toBe('draft');
     expect($copy->snapshot)->toBeNull();
     expect($copy->live_authorised_at)->toBeNull();
-    expect($copy->delivery_mode)->toBe('simulation');
+    expect($copy->delivery_mode)->toBe('sendgrid_live');
     expect(MailingList::findOrFail($copy->audience_id)->contacts()->pluck('email')->all())->toBe(['success@example.test']);
-    $this->post($base, ['email' => 'success@example.test', 'mode' => 'sendgrid_sandbox', 'confirmation' => 'PREPARE'])->assertRedirect();
-    expect(Campaign::where('organisation_id', $o->id)->latest('id')->value('delivery_mode'))->toBe('sendgrid_sandbox');
-    $this->post($base, ['email' => 'success@example.test', 'mode' => 'sendgrid_live', 'confirmation' => 'PREPARE'])->assertSessionHasErrors('mode');
-    $this->post($base, ['email' => 'outside@example.test', 'mode' => 'simulation', 'confirmation' => 'PREPARE'])->assertSessionHasErrors('email');
+    $this->post($base, ['email' => 'outside@example.test', 'mode' => 'sendgrid_live', 'confirmation' => 'PREPARE'])->assertSessionHasErrors('email');
     Http::assertNothingSent();
     Queue::assertNothingPushed();
 });

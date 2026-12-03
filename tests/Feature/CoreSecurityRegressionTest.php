@@ -5,6 +5,7 @@ use App\Jobs\PumpCampaigns;
 use App\Models\ContactImport;
 use App\Models\DeliveryAttempt;
 use App\Models\EmailTemplate;
+use App\Models\MailingList;
 use App\Models\Organisation;
 use App\Models\SendingIdentity;
 use App\Models\User;
@@ -68,9 +69,10 @@ it('rejects cross tenant imports and exports and neutralises spreadsheet formula
     $v = User::factory()->create();
     $o = workspaceFor($u);
     $b = workspaceFor($v);
-    $this->actingAs($u)->post("/organisations/$o->id/imports", ['source' => 'Test', 'file' => UploadedFile::fake()->createWithContent('test.csv', "email\n=HYPERLINK(test)\n")]);
+    $list = MailingList::create(['organisation_id' => $o->id, 'name' => 'Import test']);
+    $this->actingAs($u)->post("/organisations/$o->id/imports", ['source' => 'Test', 'mailing_list_id' => $list->id, 'file' => UploadedFile::fake()->createWithContent('test.csv', "email\n=HYPERLINK(test)\n")]);
     $i = ContactImport::first();
-    $this->post("/organisations/$o->id/imports/$i->id/start", ['mapping' => ['email' => 0]]);
+    $this->post("/organisations/$o->id/imports/$i->id/start", ['mapping' => ['email' => 0], 'mailing_list_id' => $list->id, 'confirm_import' => true]);
     app(CsvImportService::class)->process($i->fresh());
     $csv = $this->get("/organisations/$o->id/imports/$i->id/errors")->streamedContent();
     expect($csv)->toContain("'=hyperlink");
@@ -83,10 +85,11 @@ it('rejects oversized CSVs invalid mappings and unsafe segment attribute paths',
     Queue::fake();
     $u = User::factory()->create();
     $o = workspaceFor($u);
+    $list = MailingList::create(['organisation_id' => $o->id, 'name' => 'Mapping test']);
     $this->actingAs($u)->post("/organisations/$o->id/imports", ['source' => 'Test', 'file' => UploadedFile::fake()->create('big.csv', 5121, 'text/csv')])->assertSessionHasErrors('file');
-    $this->post("/organisations/$o->id/imports", ['source' => 'Test', 'file' => UploadedFile::fake()->createWithContent('test.csv', "email\na@example.test\n")]);
+    $this->post("/organisations/$o->id/imports", ['source' => 'Test', 'mailing_list_id' => $list->id, 'file' => UploadedFile::fake()->createWithContent('test.csv', "email\na@example.test\n")]);
     $i = ContactImport::first();
-    $this->post("/organisations/$o->id/imports/$i->id/start", ['mapping' => ['email' => 500]])->assertStatus(422);
+    $this->post("/organisations/$o->id/imports/$i->id/start", ['mapping' => ['email' => 500], 'mailing_list_id' => $list->id, 'confirm_import' => true])->assertStatus(422);
     $this->post("/organisations/$o->id/segments", ['name' => 'Unsafe', 'rules' => [['field' => 'attribute', 'value' => 'x', 'key' => 'x->bad']]])->assertSessionHasErrors();
 });
 it('holds future scheduled work until due and recovery safely tolerates duplicate dispatch', function () {
@@ -95,6 +98,7 @@ it('holds future scheduled work until due and recovery safely tolerates duplicat
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now()->addHour());
+    buildCampaignSnapshotForTest($c->fresh());
     (new PumpCampaigns)->handle();
     expect($c->fresh()->status)->toBe('scheduled');
     $this->travel(61)->minutes();
@@ -112,6 +116,7 @@ it('reconciles exhausted worker retries to a terminal recipient outcome', functi
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now());
+    buildCampaignSnapshotForTest($c->fresh());
     (new PumpCampaigns)->handle();
     foreach ($c->recipients()->get() as $r) {
         (new DeliverRecipient($r->id))->failed(new RuntimeException('Worker interrupted.'));

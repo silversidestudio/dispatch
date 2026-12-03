@@ -10,6 +10,6 @@ class CampaignRecipient extends Model
 
     protected function casts(): array
     {
-        return ['personalisation' => 'array', 'next_attempt_at' => 'datetime'];
+        return ['personalisation' => 'array', 'next_attempt_at' => 'datetime', 'queue_reserved_at' => 'datetime', 'horizon_enqueued_at' => 'datetime'];
     }
 }

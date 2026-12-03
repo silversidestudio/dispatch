@@ -23,6 +23,12 @@ export type Campaign = {
     status: string;
     scheduled_at: string | null;
     completed_at?: string | null;
+    recipient_snapshot_status?: string;
+    recipient_snapshot_processed?: number;
+    recipient_snapshot_eligible?: number;
+    recipient_snapshot_error?: string | null;
+    recipient_snapshot_started_at?: string | null;
+    recipient_snapshot_finished_at?: string | null;
     snapshot: Record<string, unknown> | null;
     archived_at?: string | null;
 };

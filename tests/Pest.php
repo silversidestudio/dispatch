@@ -1,5 +1,7 @@
 <?php
 
+use App\Jobs\BuildCampaignRecipientSnapshot;
+use App\Models\Campaign;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -47,4 +49,9 @@ expect()->extend('toBeOne', function () {
 function something()
 {
     // ..
+}
+
+function buildCampaignSnapshotForTest(Campaign $campaign): void
+{
+    (new BuildCampaignRecipientSnapshot($campaign->id))->handle();
 }

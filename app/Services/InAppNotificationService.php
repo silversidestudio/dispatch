@@ -12,6 +12,25 @@ use Illuminate\Support\Str;
 
 final class InAppNotificationService
 {
+    public function campaignStarted(Campaign $campaign): void
+    {
+        $mode = $campaign->snapshot['delivery_mode'] ?? 'simulation';
+        $total = number_format((int) $campaign->recipient_snapshot_eligible);
+        $body = $mode === 'simulation'
+            ? "The audience snapshot is ready for $total contacts. Simulation processing has started; no email will be sent."
+            : "The audience snapshot is ready for $total contacts. Campaign processing has started.";
+
+        $this->notifyOrganisationUsers(
+            organisationId: $campaign->organisation_id,
+            userIds: $campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by],
+            eventKey: "campaign.processing:{$campaign->id}",
+            type: 'campaign',
+            title: 'Campaign processing started',
+            body: $body,
+            targetId: $campaign->id,
+        );
+    }
+
     public function campaignFinished(Campaign $campaign): void
     {
         $campaign->loadMissing('recipients');

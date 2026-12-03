@@ -54,7 +54,7 @@ class DeliverRecipient implements ShouldQueue
             }
             $contact = Contact::where('organisation_id', $c->organisation_id)->whereKey($r->contact_id)->lockForUpdate()->first();
             if (! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligible($contact)) {
-                $r->update(['status' => 'suppressed']);
+                $r->update(['status' => 'suppressed', 'queue_reserved_at' => null]);
                 $service->event($r, 'suppressed', 'suppressed-'.$r->id);
 
                 return;
@@ -71,6 +71,7 @@ class DeliverRecipient implements ShouldQueue
             $r->attempt_count = $number;
             $r->provider_message_id = $result->messageId;
             $r->status = $result->outcome === 'deferred' ? 'deferred' : ($result->outcome === 'accepted' ? 'accepted' : 'failed');
+            $r->queue_reserved_at = null;
             $r->next_attempt_at = $result->outcome === 'deferred' ? now()->addSeconds(config('dispatch.retry_seconds')) : null;
             $r->save();
             $service->event($r, $result->outcome, 'attempt-'.$r->id.'-'.$number, ['attempt' => $number, 'provider_message_id' => $result->messageId]);
@@ -95,10 +96,10 @@ class DeliverRecipient implements ShouldQueue
             $r = CampaignRecipient::whereKey($initial->id)->lockForUpdate()->first();
             if ($r->status === 'submitting') {
                 DeliveryAttempt::where('campaign_recipient_id', $r->id)->where('outcome', 'submitting')->update(['outcome' => 'uncertain', 'diagnostic_code' => 'worker_interrupted']);
-                $r->update(['status' => 'uncertain']);
+                $r->update(['status' => 'uncertain', 'queue_reserved_at' => null]);
             }
             if (in_array($r->status, ['pending', 'deferred'])) {
-                $r->update(['status' => 'failed']);
+                $r->update(['status' => 'failed', 'queue_reserved_at' => null]);
                 app(CampaignService::class)->event($r, 'failed', 'worker-failed-'.$r->id, ['reason' => 'Worker retries exhausted.']);
             } if (config('dispatch.provider') !== 'simulation') {
                 $c->update(['status' => 'failed']);

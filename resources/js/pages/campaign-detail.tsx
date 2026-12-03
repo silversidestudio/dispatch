@@ -15,6 +15,8 @@ export default function Detail({
     campaign,
     preflight,
     stats,
+    progressStats,
+    processingStartedAt,
     recipients,
     events,
     history,
@@ -33,11 +35,13 @@ export default function Detail({
         postal_address: string | null;
         tracking: { open: boolean; click: boolean };
         errors: string[];
-        total: number;
-        eligible: number;
-        excluded: number;
+        total: number | null;
+        eligible: number | null;
+        excluded: number | null;
     };
     stats: Record<string, number>;
+    progressStats: Record<string, number>;
+    processingStartedAt: string | null;
     recipients: Page<{ id: number; email: string; status: string; attempt_count: number }>;
     events: Page<{ id: number; type: string; created_at: string; simulated: boolean }>;
     history: Page<{ id: number; action: string; created_at: string; metadata?: { diagnostic?: string } }>;
@@ -60,8 +64,43 @@ export default function Detail({
     const base = `/organisations/${company.id}/campaigns/${campaign.id}`;
     const canManageCampaign = canManage && !campaign.archived_at && (canUseSimulation || mode === 'sendgrid_live');
     const f = useForm({ scheduled_at: '', confirmation: '' });
+    const [startPending, setStartPending] = useState(false);
     const test = useForm({ email: '', mode: canUseSimulation ? 'simulation' : 'sendgrid_live', confirmation: 'PREPARE' });
     const [link, setLink] = useState('');
+    const awaitingSendGridFeedback = mode === 'sendgrid_live' ? Number(progressStats.awaiting_sendgrid_feedback ?? 0) : 0;
+    const snapshotBuilding = campaign.recipient_snapshot_status === 'building';
+    const progressActive = snapshotBuilding || ['scheduled', 'processing'].includes(campaign.status) || awaitingSendGridFeedback > 0;
+    const progressRows = mode === 'simulation'
+        ? [
+              ['Contacts checked', Number(progressStats.snapshot_processed ?? 0)],
+              ['Eligible recipients saved', Number(progressStats.snapshot_eligible ?? 0)],
+              ['Recipient jobs handed to Horizon', Number(progressStats.handed_to_horizon ?? 0)],
+              ['Waiting in Horizon queue', Number(progressStats.queued_for_horizon ?? 0)],
+              ['Waiting for next queue batch', Number(progressStats.not_yet_queued ?? 0)],
+              ['Jobs currently running', Number(progressStats.submitting ?? 0)],
+              ['Simulation attempts', Number(progressStats.simulated_attempts ?? 0)],
+              ['Accepted in simulation', Number(progressStats.recipients_accepted ?? 0)],
+              ['Failed', Number(progressStats.failed ?? 0)],
+              ['Suppressed before processing', Number(progressStats.suppressed_before_submission ?? 0)],
+          ]
+        : [
+              ['Contacts checked', Number(progressStats.snapshot_processed ?? 0)],
+              ['Eligible recipients saved', Number(progressStats.snapshot_eligible ?? 0)],
+              ['Recipient jobs handed to Horizon', Number(progressStats.handed_to_horizon ?? 0)],
+              ['Waiting in Horizon queue', Number(progressStats.queued_for_horizon ?? 0)],
+              ['Waiting for next queue batch', Number(progressStats.not_yet_queued ?? 0)],
+              ['Submission requests in progress', Number(progressStats.submitting ?? 0)],
+              ['Submission attempts', Number(progressStats.submission_attempts ?? 0)],
+              ['Accepted by SendGrid', Number(progressStats.recipients_accepted ?? 0)],
+              ['Awaiting SendGrid delivery result', awaitingSendGridFeedback],
+              ['Delivered to receiving servers', Number(progressStats.recipients_delivered ?? 0)],
+              ['Deferred', Number(progressStats.recipients_deferred_by_provider ?? 0)],
+              ['Bounced', Number(progressStats.recipients_bounced ?? 0)],
+              ['Blocked', Number(progressStats.recipients_blocked ?? 0)],
+              ['Dropped', Number(progressStats.recipients_dropped ?? 0)],
+              ['Failed before acceptance', Number(progressStats.failed ?? 0)],
+              ['Suppressed before submission', Number(progressStats.suppressed_before_submission ?? 0)],
+          ];
     const changePageSize = (panel: 'events' | 'history', value: string) => {
         router.get(
             base,
@@ -76,10 +115,10 @@ export default function Detail({
         );
     };
     useEffect(() => {
-        if (!['scheduled', 'processing'].includes(campaign.status)) return;
-        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'recipients', 'events', 'history'] }), 2500);
+        if (!progressActive) return;
+        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'progressStats', 'recipients', 'events', 'history'] }), 2500);
         return () => clearInterval(t);
-    }, [campaign.status]);
+    }, [progressActive]);
     return (
         <Workspace
             title={campaign.name}
@@ -126,8 +165,8 @@ export default function Detail({
                 <div className="mb-5 flex items-start gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 p-4" role="status">
                     <CalendarClock aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-sky-700 dark:text-sky-300" />
                     <div>
-                        <p className="font-semibold">Campaign scheduled</p>
-                        <p className="text-sm">This campaign is set to send {new Date(campaign.scheduled_at).toLocaleString()}.</p>
+                        <p className="font-semibold">{snapshotBuilding ? 'Campaign preparation started' : 'Campaign scheduled'}</p>
+                        <p className="text-sm">{snapshotBuilding ? 'The recipient snapshot is being prepared in the background.' : `This campaign is set to send ${new Date(campaign.scheduled_at).toLocaleString()}.`}</p>
                     </div>
                 </div>
             )}
@@ -135,12 +174,21 @@ export default function Detail({
                 <div className="mb-5 flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4" role="status">
                     <LoaderCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 animate-spin text-amber-700 dark:text-amber-300" />
                     <div>
-                        <p className="font-semibold">Campaign is sending</p>
-                        <p className="text-sm">Delivery activity and results will update below as the queue processes recipients.</p>
+                        <p className="font-semibold">{snapshotBuilding ? 'Preparing recipients' : 'Campaign is sending'}</p>
+                        <p className="text-sm">{snapshotBuilding ? 'The campaign is being checked and its recipient snapshot is being built.' : 'The queue is submitting eligible recipients. Counts update automatically below.'}</p>
                     </div>
                 </div>
             )}
-            {campaign.status === 'completed' && (
+            {campaign.status === 'completed' && mode === 'sendgrid_live' && awaitingSendGridFeedback > 0 && (
+                <div className="mb-5 flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4" role="status">
+                    <LoaderCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0 animate-spin text-emerald-700 dark:text-emerald-300" />
+                    <div>
+                        <p className="font-semibold">All submission requests have finished</p>
+                        <p className="text-sm">SendGrid has accepted the submitted messages. Delivery results are still arriving; {awaitingSendGridFeedback.toLocaleString()} recipients are awaiting an outcome.</p>
+                    </div>
+                </div>
+            )}
+            {campaign.status === 'completed' && (mode !== 'sendgrid_live' || awaitingSendGridFeedback === 0) && (
                 <div className="mb-5 flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4" role="status">
                     <CircleCheckBig aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-emerald-700 dark:text-emerald-300" />
                     <div>
@@ -185,6 +233,33 @@ export default function Detail({
                     <a href="#email-preview">Review email preview</a>
                 </Button>
             </div>
+            {(progressActive || campaign.status === 'completed' || (campaign.status === 'failed' && !!campaign.recipient_snapshot_error)) && (
+                <Panel
+                    title={snapshotBuilding ? 'Preparing your campaign' : campaign.status === 'completed' && awaitingSendGridFeedback > 0 ? 'SendGrid delivery feedback' : 'Campaign progress'}
+                    description={processingStartedAt ? `Sending started ${new Date(processingStartedAt).toLocaleString()}.` : 'Progress updates automatically while the campaign is being prepared and processed.'}
+                >
+                    <div className="mb-4 flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                        <span><strong>Audience snapshot:</strong> {campaign.recipient_snapshot_status === 'complete' ? 'Complete' : campaign.recipient_snapshot_status === 'failed' ? 'Needs attention' : 'Building'}</span>
+                        <span><strong>Send time:</strong> {campaign.scheduled_at ? new Date(campaign.scheduled_at).toLocaleString() : '—'}</span>
+                        {campaign.completed_at && <span><strong>Submission processing finished:</strong> {new Date(campaign.completed_at).toLocaleString()}</span>}
+                    </div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                            <tbody>
+                                {progressRows.map(([label, value]) => (
+                                    <tr className="border-t first:border-t-0" key={label}>
+                                        <th className="text-muted-foreground py-2 pr-4 font-medium">{label}</th>
+                                        <td className="py-2 text-right tabular-nums">{Number(value).toLocaleString()}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    {campaign.recipient_snapshot_error && <p className="text-destructive mt-3 text-sm">{campaign.recipient_snapshot_error}</p>}
+                    {mode === 'simulation' && <p className="text-muted-foreground mt-3 text-xs">Simulation does not connect to SendGrid or send email.</p>}
+                    {mode === 'sendgrid_live' && <p className="text-muted-foreground mt-3 text-xs">“Delivered” means the receiving mail server accepted the message; it does not confirm inbox placement.</p>}
+                </Panel>
+            )}
             <Panel title="Final campaign review">
                 <div
                     className={
@@ -208,7 +283,7 @@ export default function Detail({
                     <div>
                         <dt className="text-muted-foreground">Audience and estimated volume</dt>
                         <dd>
-                            {preflight.total} contacts · {preflight.eligible} eligible · {preflight.excluded} excluded
+                            {preflight.total === null ? 'Counts are checked after scheduling' : `${preflight.total.toLocaleString()} contacts · ${preflight.eligible?.toLocaleString()} eligible · ${preflight.excluded?.toLocaleString()} excluded`}
                         </dd>
                     </div>
                     <div>
@@ -261,7 +336,7 @@ export default function Detail({
             {!campaign.snapshot && (
                 <Panel
                     title="Campaign checks"
-                    description={`${preflight.total} audience contacts · ${preflight.eligible} eligible · ${preflight.excluded} excluded`}
+                    description={preflight.total === null ? 'Recipient counts are checked in the background after scheduling.' : `${preflight.total.toLocaleString()} audience contacts · ${preflight.eligible?.toLocaleString()} eligible · ${preflight.excluded?.toLocaleString()} excluded`}
                 >
                     {preflight.errors.length ? (
                         <ul className="text-destructive space-y-2 text-sm">
@@ -284,8 +359,10 @@ export default function Detail({
                             className="mt-5 flex flex-wrap items-end gap-3"
                             onSubmit={(e) => {
                                 e.preventDefault();
+                                if (startPending) return;
                                 const utc = f.data.scheduled_at ? new Date(f.data.scheduled_at).toISOString() : '';
-                                router.post(base + '/schedule', { scheduled_at: utc, confirmation: f.data.confirmation });
+                                setStartPending(true);
+                                router.post(base + '/schedule', { scheduled_at: utc, confirmation: f.data.confirmation }, { onFinish: () => setStartPending(false) });
                             }}
                         >
                             <div className="bg-muted/40 w-full min-w-0 rounded-lg border p-3 text-sm">
@@ -304,8 +381,8 @@ export default function Detail({
                             {campaign.delivery_mode === 'sendgrid_live' && (
                                 <Field label="Type SEND to confirm" value={f.data.confirmation} change={(v) => f.setData('confirmation', v)} />
                             )}
-                            <Button>
-                                {campaign.delivery_mode === 'simulation'
+                            <Button disabled={startPending}>
+                                {startPending ? 'Starting campaign…' : campaign.delivery_mode === 'simulation'
                                     ? 'Schedule simulation'
                                     : campaign.delivery_mode === 'sendgrid_sandbox'
                                       ? 'Schedule sandbox validation'

@@ -52,6 +52,8 @@ Contacts and audience operations use explicit tenant policy checks and validated
 
 Campaign scheduling creates immutable content and recipient snapshots. Jobs and a recovery scheduler reconcile pending work, with campaign/recipient locks and unique attempt/event keys. At the Phase 1B handover no external delivery adapter existed; Phase 1C adds the gated SendGrid adapter below. See contact-eligibility.md, campaign-lifecycle.md, simulated-delivery.md and email-editor.md for definitions and limits.
 
+Large sends prepare recipient snapshots asynchronously in bounded contact-ID batches, then reserve and hand recipient jobs to Horizon in bounded batches. The campaign-control queue is processed ahead of the default recipient queue; SendGrid's provider throttle remains in the submission adapter. Progress counters distinguish snapshot progress, cumulative Horizon handoff, active queue work, provider submissions and delivery feedback. Native campaign, contact and suppression ownership remains unchanged; no external audience or BI service is involved. See campaign-lifecycle.md for the operator-facing process and progress definitions.
+
 ## Phase 1C provider feedback and analytics
 
 SendGridDeliveryProvider implements the existing typed DeliveryProvider contract using Mail Send v3. SimulatedDeliveryProvider remains independent. Immutable snapshots select simulation/sendgrid_sandbox/sendgrid_live; application defaults cannot upgrade existing campaigns. ProviderReadiness enforces configuration/identity/tracking gates; SendGridSubmissionService commits durable attempt reservations before network work and holds uncertain outcomes for evidenced reconciliation. See sendgrid-setup.md for limits of exactly-once submission and cancellation.
