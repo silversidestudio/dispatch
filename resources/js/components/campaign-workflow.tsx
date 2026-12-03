@@ -3,19 +3,17 @@ import { Button } from '@/components/ui/button';
 type WorkflowStatus = 'not_saved' | 'draft' | 'ready';
 
 const steps = [
-    { name: 'Create draft', description: 'Save the campaign to keep an editable draft.' },
-    { name: 'Preview email', description: 'Check how the message looks.' },
-    { name: 'Check details', description: 'Confirm sender, audience and eligibility.' },
-    { name: 'Schedule / send', description: 'Choose when it goes out and confirm.' },
+    { name: 'Create draft', description: 'Complete the campaign and save it. You can edit the draft later.' },
+    { name: 'Review & schedule/send', description: 'Preview the email, check the details, then choose a time or start now.' },
 ];
 
 export function CampaignWorkflow({ status, previewHref }: { status: WorkflowStatus; previewHref?: string }) {
-    const statusLabel = status === 'not_saved' ? 'Not saved yet · Start with a draft' : status === 'draft' ? 'Current status · Draft · Next: preview' : 'Ready · Next: schedule';
+    const statusLabel = status === 'not_saved' ? 'Step 1 of 2 · Create draft' : status === 'draft' ? 'Step 2 of 2 · Review & schedule/send' : 'Step 2 of 2 · Ready to schedule';
     const description = status === 'not_saved'
-        ? 'Fill in the campaign and save. It will be stored as a draft automatically; you can edit it later.'
+        ? 'Saving creates an editable draft. After saving, preview and check the campaign before choosing when to send.'
         : status === 'draft'
-          ? 'Your campaign is saved as a draft. Preview it, check the sender and audience, then choose when to send.'
-          : 'The campaign checks are complete. Choose a send time and confirm.';
+          ? 'This page contains the preview, sender and audience checks, and the controls to schedule or start the campaign.'
+          : 'Campaign checks have passed. Review the summary, choose a send time and confirm.';
 
     return (
         <section className="bg-card mb-5 rounded-xl border p-4" aria-label="Campaign workflow">
@@ -33,10 +31,9 @@ export function CampaignWorkflow({ status, previewHref }: { status: WorkflowStat
                     </Button>
                 )}
             </div>
-            <ol className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Campaign steps">
+            <ol className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Campaign steps">
                 {steps.map((step, index) => {
-                    const current = status !== 'ready' && index === 0;
-                    const next = status === 'draft' && index === 1 || status === 'ready' && index === 3;
+                    const current = status === 'not_saved' ? index === 0 : index === 1;
 
                     return (
                         <li
@@ -51,7 +48,7 @@ export function CampaignWorkflow({ status, previewHref }: { status: WorkflowStat
                                 <span className="block">{step.name}</span>
                                 <span className="text-muted-foreground mt-0.5 block text-xs font-normal">{step.description}</span>
                             </span>
-                            {(current || next) && <span className="text-primary ml-auto shrink-0 text-xs">{current ? status === 'not_saved' ? 'Start here' : 'Current' : 'Next'}</span>}
+                            {current && <span className="text-primary ml-auto shrink-0 text-xs">Current</span>}
                         </li>
                     );
                 })}
