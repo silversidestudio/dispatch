@@ -186,7 +186,12 @@ class SendGridSubmissionService
                 $status = 'failed';
             }
             $next = $status === 'deferred' ? now()->addSeconds(max($result->retryAfter ?? 0, min(900, 5 * (2 ** min(7, $a->number))) + random_int(0, 10))) : null;
-            $r->update(['status' => $status, 'provider_message_id' => $result->messageId, 'next_attempt_at' => $next]);
+            $r->update([
+                'status' => $status,
+                'provider_message_id' => $result->messageId,
+                'next_attempt_at' => $next,
+                'queue_reserved_at' => $next ? now() : null,
+            ]);
             $liveMode = in_array($c->snapshot['delivery_mode'], ['sendgrid_live', 'smtp_live'], true);
             DeliveryEvent::firstOrCreate(['event_key' => $a->provider.'-attempt-'.$a->id], ['organisation_id' => $r->organisation_id, 'campaign_id' => $r->campaign_id, 'campaign_recipient_id' => $r->id, 'delivery_attempt_id' => $a->id, 'type' => $outcome, 'provider' => $a->provider, 'simulated' => ! $liveMode, 'occurred_at' => now(), 'provider_message_id' => $result->messageId, 'metadata' => ['http_status' => $result->httpStatus, 'diagnostic' => $result->diagnostic]]);
             if ($result->diagnostic === 'provider_authentication_failed' || str_starts_with($result->diagnostic ?? '', 'pilot_')) {

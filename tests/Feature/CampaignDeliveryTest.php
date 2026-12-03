@@ -3,6 +3,7 @@
 use App\Jobs\BuildCampaignRecipientSnapshot;
 use App\Jobs\DeliverRecipient;
 use App\Jobs\PumpCampaigns;
+use App\Jobs\QueueCampaignRecipients;
 use App\Models\Campaign;
 use App\Models\Contact;
 use App\Models\DeliveryAttempt;
@@ -52,9 +53,9 @@ it('requires valid preflight and transitions then freezes content and snapshots 
     $this->post($base.'/schedule')->assertSessionHasErrors('campaign');
     expect($c->recipients()->count())->toBe(3);
 });
-it('builds audience snapshots in resumable batches and releases only a bounded queue batch', function () {
+it('builds audience snapshots in resumable batches and queues recipients in immediate bounded chunks', function () {
     Queue::fake();
-    config(['dispatch.campaign_queue.snapshot_batch_size' => 2, 'dispatch.campaign_queue.dispatch_batch_size' => 2, 'dispatch.campaign_queue.max_jobs_per_tick' => 2]);
+    config(['dispatch.campaign_queue.snapshot_batch_size' => 2, 'dispatch.campaign_queue.enqueue_batch_size' => 2]);
     [$user, $organisation, $campaign] = preparedCampaign();
     $service = app(CampaignService::class);
     $service->ready($campaign);
@@ -73,14 +74,18 @@ it('builds audience snapshots in resumable batches and releases only a bounded q
     expect($campaign->recipients()->count())->toBe(3);
 
     (new PumpCampaigns)->handle();
+    Queue::assertPushed(QueueCampaignRecipients::class, 1);
+    Queue::assertPushed(DeliverRecipient::class, 0);
+
+    (new QueueCampaignRecipients($campaign->id))->handle();
     expect($campaign->recipients()->whereNotNull('queue_reserved_at')->count())->toBe(2);
     Queue::assertPushed(DeliverRecipient::class, 2);
 
-    (new PumpCampaigns)->handle();
+    (new QueueCampaignRecipients($campaign->id))->handle();
     Queue::assertPushed(DeliverRecipient::class, 3);
     expect($campaign->recipients()->whereNotNull('queue_reserved_at')->count())->toBe(3);
 
-    (new PumpCampaigns)->handle();
+    (new QueueCampaignRecipients($campaign->id))->handle();
     Queue::assertPushed(DeliverRecipient::class, 3);
 });
 it('schedules native campaigns directly from draft without synchronously counting the audience', function () {

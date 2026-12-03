@@ -1,0 +1,120 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Models\Campaign;
+use App\Models\Organisation;
+use App\Models\AuditLog;
+use App\Services\CampaignService;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+
+class QueueCampaignRecipients implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public int $tries = 5;
+
+    public int $timeout = 90;
+
+    public function backoff(): array
+    {
+        return [5, 15, 30, 60];
+    }
+
+    public function __construct(public int $campaignId) {}
+
+    public function handle(): void
+    {
+        $campaign = Campaign::find($this->campaignId);
+        if (! $campaign || $campaign->status !== 'processing' || $campaign->recipient_snapshot_status !== 'complete') {
+            return;
+        }
+
+        $batchSize = max(1, min(5000, (int) config('dispatch.campaign_queue.enqueue_batch_size', 1000)));
+        $reservationExpiredBefore = now()->subMinutes(max(1, (int) config('dispatch.campaign_queue.reservation_minutes', 10)));
+
+        $recipientIds = DB::transaction(function () use ($batchSize, $reservationExpiredBefore) {
+            $lockedCampaign = Campaign::whereKey($this->campaignId)->lockForUpdate()->first();
+            if (! $lockedCampaign || $lockedCampaign->status !== 'processing' || $lockedCampaign->recipient_snapshot_status !== 'complete') {
+                return collect();
+            }
+
+            if (Organisation::whereKey($lockedCampaign->organisation_id)->value('status') !== 'active') {
+                return collect();
+            }
+
+            $query = $lockedCampaign->recipients()
+                ->whereIn('status', ['pending', 'deferred'])
+                ->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))
+                ->where(fn ($q) => $q->whereNull('queue_reserved_at')->orWhere('queue_reserved_at', '<=', $reservationExpiredBefore));
+
+            if ($lockedCampaign->bi_list_id) {
+                $query->whereNotNull('bi_contact_id')
+                    ->where('bi_approval_status', 'approved')
+                    ->where('bi_approval_expires_at', '>', now());
+            }
+
+            $rows = $query->orderBy('id')->limit($batchSize)->lockForUpdate()->get(['id']);
+            if ($rows->isNotEmpty()) {
+                $lockedCampaign->recipients()->whereIn('id', $rows->pluck('id'))->update(['queue_reserved_at' => now()]);
+            }
+
+            return $rows->pluck('id');
+        }, 3);
+
+        if ($recipientIds->isEmpty()) {
+            app(CampaignService::class)->complete($this->campaignId);
+
+            return;
+        }
+
+        $queueConnection = (string) config('queue.default');
+        $queueName = (string) config("queue.connections.$queueConnection.queue", 'default');
+        $jobs = $recipientIds->map(fn ($id) => new DeliverRecipient((int) $id))->all();
+        try {
+            Queue::connection($queueConnection)->bulk($jobs, '', $queueName);
+        } catch (\Throwable $exception) {
+            // A failed queue write must not strand recipients behind a reservation.
+            // If a Redis pipeline partially succeeded, recipient status/locking makes
+            // duplicate jobs safe; successful jobs will claim the row first.
+            $campaign = Campaign::find($this->campaignId);
+            $campaign?->recipients()
+                ->whereIn('id', $recipientIds)
+                ->whereIn('status', ['pending', 'deferred'])
+                ->update(['queue_reserved_at' => null]);
+
+            throw $exception;
+        }
+
+        // Continue filling Horizon immediately in another bounded chunk. The recipient
+        // workers enforce SendGrid/SMTP rate limits; this producer never calls providers.
+        if ($recipientIds->count() === $batchSize) {
+            self::dispatch($this->campaignId)->onQueue('campaign-control');
+        }
+
+        app(CampaignService::class)->complete($this->campaignId);
+    }
+
+    public function failed(?\Throwable $exception): void
+    {
+        $campaign = DB::transaction(function () use ($exception) {
+            $campaign = Campaign::whereKey($this->campaignId)->lockForUpdate()->first();
+            if (! $campaign) {
+                return null;
+            }
+
+            AuditLog::record('campaign.queueing_retry_exhausted', $campaign->organisation_id, [
+                'campaign_id' => $campaign->id,
+                'exception' => $exception ? class_basename($exception) : null,
+            ]);
+
+            return $campaign->fresh();
+        });
+    }
+}

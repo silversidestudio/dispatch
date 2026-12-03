@@ -219,6 +219,15 @@ class CampaignController extends Controller
             ->pluck('aggregate', 'type');
         $processed = $recipientStates->except(['pending', 'deferred', 'submitting', 'uncertain'])->sum();
         $eligibleAtSnapshot = $recipientStates->sum();
+        $waitingRecipients = (int) ($recipientStates['pending'] ?? 0) + (int) ($recipientStates['deferred'] ?? 0);
+        $queuedRecipients = $c->recipients()
+            ->whereIn('status', ['pending', 'deferred'])
+            ->whereNotNull('queue_reserved_at')
+            ->count();
+        $provider = $c->snapshot['provider'] ?? 'sendgrid';
+        $submissionLimit = in_array($provider, ['sendgrid', 'smtp'], true)
+            ? (int) config("dispatch.$provider.per_minute", 30)
+            : null;
 
         return [
             'audience_at_snapshot' => $c->audience_count,
@@ -232,6 +241,9 @@ class CampaignController extends Controller
             'simulated_acceptances' => (int) ($recipientStates['accepted'] ?? 0),
             'api_acceptances' => (int) ($recipientStates['accepted'] ?? 0),
             'submission_attempts' => (int) ($attemptStats->attempts ?? 0),
+            'queued_for_horizon' => $queuedRecipients,
+            'not_yet_queued' => max(0, $waitingRecipients - $queuedRecipients),
+            'submission_limit_per_minute' => $submissionLimit,
             'recipients_accepted' => (int) ($recipientStates['accepted'] ?? 0),
             'recipients_delivered' => (int) ($providerEvents['delivered'] ?? 0),
             'recipients_deferred_by_provider' => (int) ($providerEvents['deferred'] ?? 0),
@@ -246,7 +258,7 @@ class CampaignController extends Controller
             'suppressed_before_submission' => (int) ($recipientStates['suppressed'] ?? 0),
             'submitting' => (int) ($recipientStates['submitting'] ?? 0),
             'retries' => (int) ($attemptStats->retries ?? 0),
-            'pending_or_deferred' => (int) ($recipientStates['pending'] ?? 0) + (int) ($recipientStates['deferred'] ?? 0),
+            'pending_or_deferred' => $waitingRecipients,
             'processed' => (int) $processed,
         ];
     }

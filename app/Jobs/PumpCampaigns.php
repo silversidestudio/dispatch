@@ -7,7 +7,6 @@ use App\Models\BiListImport;
 use App\Models\Campaign;
 use App\Models\Organisation;
 use App\Services\BiEligibilityService;
-use App\Services\CampaignService;
 use App\Services\InAppNotificationService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -23,8 +22,6 @@ class PumpCampaigns implements ShouldQueue
 
     public function handle(): void
     {
-        $remainingBudget = max(10, min(1000, (int) config('dispatch.campaign_queue.max_jobs_per_tick', 250)));
-
         $snapshotRecoveryCutoff = now()->subMinutes(max(5, (int) config('dispatch.campaign_queue.reservation_minutes', 10)));
         Campaign::where('status', 'scheduled')
             ->where('recipient_snapshot_status', 'building')
@@ -55,10 +52,6 @@ class PumpCampaigns implements ShouldQueue
             ->get();
 
         foreach ($campaigns as $campaign) {
-            if ($remainingBudget <= 0) {
-                break;
-            }
-
             $state = DB::transaction(function () use ($campaign) {
                 $locked = Campaign::whereKey($campaign->id)->lockForUpdate()->firstOrFail();
                 if ($locked->status !== 'scheduled' && $locked->status !== 'processing') {
@@ -97,43 +90,9 @@ class PumpCampaigns implements ShouldQueue
                 }
             }
 
-            $provider = $campaign->snapshot['provider'] ?? 'simulation';
-            $dispatchLimit = max(1, min(1000, (int) config('dispatch.campaign_queue.dispatch_batch_size', 100)));
-            if (in_array($provider, ['sendgrid', 'smtp'], true)) {
-                $dispatchLimit = min($dispatchLimit, max(1, (int) config("dispatch.$provider.per_minute", 30)));
-            }
-            $dispatchLimit = min($dispatchLimit, $remainingBudget);
-
-            $rows = DB::transaction(function () use ($campaign, $dispatchLimit) {
-                $locked = Campaign::whereKey($campaign->id)->lockForUpdate()->firstOrFail();
-                if ($locked->status !== 'processing') {
-                    return collect();
-                }
-
-                $reservationExpiredBefore = now()->subMinutes(max(1, (int) config('dispatch.campaign_queue.reservation_minutes', 10)));
-                $query = $locked->recipients()
-                    ->whereIn('status', ['pending', 'deferred'])
-                    ->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))
-                    ->where(fn ($q) => $q->whereNull('queue_reserved_at')->orWhere('queue_reserved_at', '<=', $reservationExpiredBefore));
-                if ($locked->bi_list_id) {
-                    $query->whereNotNull('bi_contact_id')
-                        ->where('bi_approval_status', 'approved')
-                        ->where('bi_approval_expires_at', '>', now());
-                }
-
-                $rows = $query->orderBy('id')->limit($dispatchLimit)->lockForUpdate()->get(['id']);
-                if ($rows->isNotEmpty()) {
-                    $locked->recipients()->whereIn('id', $rows->pluck('id'))->update(['queue_reserved_at' => now()]);
-                }
-
-                return $rows;
-            });
-            foreach ($rows as $recipient) {
-                DeliverRecipient::dispatch($recipient->id);
-            }
-            $remainingBudget -= $rows->count();
-
-            app(CampaignService::class)->complete($campaign->id);
+            // Fill Horizon independently of the provider's sending rate. Each recipient
+            // job applies the provider limit immediately before making an external request.
+            QueueCampaignRecipients::dispatch($campaign->id)->onQueue('campaign-control');
         }
     }
 }

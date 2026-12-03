@@ -219,9 +219,12 @@ export default function Detail({
                                       : `Sending via ${mode === 'smtp_live' ? 'SMTP' : 'SendGrid'}`}
                             </p>
                             <p className="text-sm">
-                                {Number(stats.processed ?? 0).toLocaleString()} of {Number(campaign.recipient_snapshot_eligible ?? 0).toLocaleString()} recipient jobs processed · {Number(stats.pending_or_deferred ?? 0).toLocaleString()} waiting to be processed · {Number(stats.submitting ?? 0).toLocaleString()} submitting now.
+                                {Number(stats.processed ?? 0).toLocaleString()} of {Number(campaign.recipient_snapshot_eligible ?? 0).toLocaleString()} recipient jobs processed · {Number(stats.queued_for_horizon ?? 0).toLocaleString()} queued or being queued for Horizon · {Number(stats.not_yet_queued ?? 0).toLocaleString()} waiting for the next queue batch · {Number(stats.submitting ?? 0).toLocaleString()} submitting now.
                                 {' '}Updates appear here automatically.
                             </p>
+                            {mode !== 'simulation' && stats.submission_limit_per_minute != null && (
+                                <p className="text-muted-foreground text-xs">Provider submission limit: up to {Number(stats.submission_limit_per_minute).toLocaleString()} requests per minute for this workspace. Deferred attempts will retry automatically.</p>
+                            )}
                             {processingStartedAt && <p className="text-muted-foreground text-xs">Started {new Date(processingStartedAt).toLocaleString()}</p>}
                         </div>
                         {['sendgrid_live', 'smtp_live'].includes(mode) && (

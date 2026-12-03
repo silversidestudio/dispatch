@@ -5,8 +5,7 @@ return [
     'max_recipients' => (int) env('DISPATCH_MAX_CAMPAIGN_RECIPIENTS', 10000), 'retry_seconds' => 30,
     'campaign_queue' => [
         'snapshot_batch_size' => (int) env('DISPATCH_CAMPAIGN_SNAPSHOT_BATCH_SIZE', 250),
-        'dispatch_batch_size' => (int) env('DISPATCH_CAMPAIGN_DISPATCH_BATCH_SIZE', 100),
-        'max_jobs_per_tick' => (int) env('DISPATCH_CAMPAIGN_MAX_JOBS_PER_TICK', 250),
+        'enqueue_batch_size' => (int) env('DISPATCH_CAMPAIGN_ENQUEUE_BATCH_SIZE', 1000),
         'reservation_minutes' => (int) env('DISPATCH_CAMPAIGN_QUEUE_RESERVATION_MINUTES', 10),
     ],
     'import_max_rows' => (int) env('DISPATCH_IMPORT_MAX_ROWS', env('DISPATCH_CONTACT_IMPORT_MAX_ROWS', 25000)),
