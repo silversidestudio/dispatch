@@ -27,6 +27,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('/invitations/{token}', [OrganisationController::class, 'accept'])->middleware('throttle:10,1');
     Route::get('/platform', [PlatformController::class, 'index'])->name('platform.index');
     Route::patch('/platform/organisations/{organisation}', [PlatformController::class, 'status'])->name('platform.status');
+    Route::patch('/platform/features', [PlatformController::class, 'updateFeatures'])->name('platform.features');
 });
 require __DIR__.'/settings.php';
 require __DIR__.'/auth.php';

@@ -3,6 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
+use App\Models\BiDeliveryOutbox;
+use App\Models\BiFeedbackOutbox;
+use App\Models\BiListImport;
+use App\Models\BiSyncState;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use App\Models\Contact;
@@ -14,10 +18,12 @@ use App\Models\Organisation;
 use App\Models\Segment;
 use App\Models\SendingIdentity;
 use App\Services\AudienceService;
+use App\Services\BiIntegrationAccess;
 use App\Services\CampaignService;
 use App\Services\EligibilityService;
 use App\Services\EmailContentService;
 use App\Services\EmailStarterTemplates;
+use App\Services\SmtpDeliveryAccess;
 use App\Services\UnsubscribeService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -49,7 +55,7 @@ class CampaignController extends Controller
             $view === 'active' ? $query->whereNull('archived_at') : $query->whereNotNull('archived_at');
         }
 
-        return Inertia::render('campaigns', ['company' => $organisation, 'campaigns' => $query->latest()->paginate(15)->withQueryString(), 'view' => $view, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'canUseSimulation' => $canUseSimulation]);
+        return Inertia::render('campaigns', ['company' => $organisation, 'campaigns' => $query->latest()->paginate(15)->withQueryString(), 'view' => $view, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'canUseSimulation' => $canUseSimulation, 'canUseSmtp' => app(SmtpDeliveryAccess::class)->allows($organisation->id)]);
     }
 
     public function archive(Organisation $organisation, Campaign $campaign)
@@ -104,7 +110,7 @@ class CampaignController extends Controller
 
     private function form(Organisation $o, ?Campaign $c)
     {
-        return Inertia::render('campaign-editor', ['company' => $o, 'campaign' => $c, 'defaultEmail' => app(EmailStarterTemplates::class)->basic($o->email_branding ?? []), 'identities' => SendingIdentity::where('organisation_id', $o->id)->whereNull('archived_at')->get(), 'lists' => MailingList::where('organisation_id', $o->id)->whereNull('archived_at')->get(['id', 'name', 'is_test']), 'segments' => Segment::where('organisation_id', $o->id)->get(['id', 'name']), 'templates' => EmailTemplate::where('organisation_id', $o->id)->get(), 'canManage' => Gate::allows('manageCampaigns', $o), 'canUseSimulation' => (bool) auth()->user()->is_platform_admin]);
+        return Inertia::render('campaign-editor', ['company' => $o, 'campaign' => $c, 'defaultEmail' => app(EmailStarterTemplates::class)->basic($o->email_branding ?? []), 'identities' => SendingIdentity::where('organisation_id', $o->id)->whereNull('archived_at')->get(), 'lists' => MailingList::where('organisation_id', $o->id)->whereNull('archived_at')->get(['id', 'name', 'is_test']), 'segments' => Segment::where('organisation_id', $o->id)->get(['id', 'name']), 'templates' => EmailTemplate::where('organisation_id', $o->id)->get(), 'canManage' => Gate::allows('manageCampaigns', $o), 'canUseSimulation' => (bool) auth()->user()->is_platform_admin, 'canUseSmtp' => app(SmtpDeliveryAccess::class)->allows($o->id)]);
     }
 
     public function edit(Organisation $organisation, Campaign $campaign)
@@ -123,12 +129,16 @@ class CampaignController extends Controller
         if ($campaign) {
             $this->scope($organisation, $campaign, 'manageCampaigns');
             abort_if($campaign->archived_at, 422, 'Restore this campaign before editing it.');
-        }$d = $r->validate(['delivery_mode' => 'sometimes|in:simulation,sendgrid_sandbox,sendgrid_live', 'open_tracking' => 'sometimes|boolean', 'click_tracking' => 'sometimes|boolean', 'name' => 'required|string|max:120', 'subject' => 'required|string|max:255', 'preview_text' => 'nullable|string|max:255', 'sending_identity_id' => ['required', 'integer', Rule::exists('sending_identities', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')], 'reply_to' => 'nullable|email:rfc|max:254', 'audience_type' => 'required|in:list,segment', 'audience_id' => 'required|integer', 'html' => 'required|string|max:200000', 'text_body' => 'required|string|max:100000']);
+        }$d = $r->validate(['delivery_mode' => 'sometimes|in:simulation,sendgrid_sandbox,sendgrid_live,smtp_live', 'open_tracking' => 'sometimes|boolean', 'click_tracking' => 'sometimes|boolean', 'name' => 'required|string|max:120', 'subject' => 'required|string|max:255', 'preview_text' => 'nullable|string|max:255', 'sending_identity_id' => ['required', 'integer', Rule::exists('sending_identities', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')], 'reply_to' => 'nullable|email:rfc|max:254', 'audience_type' => 'required|in:list,segment', 'audience_id' => 'required|integer', 'html' => 'required|string|max:200000', 'text_body' => 'required|string|max:100000']);
+        $smtpAllowed = app(SmtpDeliveryAccess::class)->allows($organisation->id);
+        if (($d['delivery_mode'] ?? null) === 'smtp_live' && ! $smtpAllowed) {
+            throw ValidationException::withMessages(['delivery_mode' => 'Campaign SMTP is not enabled for this workspace.']);
+        }
         if (! $r->user()->is_platform_admin) {
-            if (isset($d['delivery_mode']) && $d['delivery_mode'] !== 'sendgrid_live') {
-                throw ValidationException::withMessages(['delivery_mode' => 'Live SendGrid is the available delivery option for this workspace.']);
+            if (isset($d['delivery_mode']) && ! in_array($d['delivery_mode'], $smtpAllowed ? ['sendgrid_live', 'smtp_live'] : ['sendgrid_live'], true)) {
+                throw ValidationException::withMessages(['delivery_mode' => 'Choose an enabled live delivery service for this workspace.']);
             }
-            $d['delivery_mode'] = 'sendgrid_live';
+            $d['delivery_mode'] ??= 'sendgrid_live';
         }
         $d += ['delivery_mode' => 'sendgrid_live', 'open_tracking' => false, 'click_tracking' => false];
         app(AudienceService::class)->query($organisation->id, $d['audience_type'], $d['audience_id']);
@@ -159,15 +169,29 @@ class CampaignController extends Controller
         $eventsPerPage = (int) ($filters['events_per_page'] ?? 10);
         $historyPerPage = (int) ($filters['history_per_page'] ?? 10);
         $stats = $this->stats($campaign);
-        if (($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) !== 'simulation') {
-            $stats = ['original_audience' => $campaign->audience_count, 'eligible_recipients' => $campaign->recipients()->count(), 'excluded' => $campaign->excluded_count, 'provider_attempts' => $stats['simulated_attempts'], 'api_acceptances' => $campaign->recipients()->where('status', 'accepted')->count(), 'uncertain' => $campaign->recipients()->where('status', 'uncertain')->count(), 'sandbox_validated' => $campaign->recipients()->where('status', 'sandbox_validated')->count()];
-        }
+        $processingStartedAt = AuditLog::where('organisation_id', $organisation->id)
+            ->where('action', 'campaign.processing')
+            ->where('metadata->campaign_id', $campaign->id)
+            ->oldest('created_at')
+            ->value('created_at');
+
+        $canUseBi = app(BiIntegrationAccess::class)->allows($organisation->id);
+        $biOps = $canUseBi ? [
+            'held_recipients' => $campaign->recipients()->whereNotNull('bi_contact_id')->whereIn('status', ['pending', 'deferred'])->where(fn ($q) => $q->whereNull('bi_approval_status')->orWhere('bi_approval_status', '!=', 'approved'))->count(),
+            'suppression_feedback_waiting' => BiFeedbackOutbox::where('organisation_id', $organisation->id)->whereIn('status', ['pending', 'conflict', 'rejected'])->count(),
+            'delivery_feedback_waiting' => BiDeliveryOutbox::where('organisation_id', $organisation->id)->whereIn('status', ['pending', 'conflict', 'rejected'])->count(),
+            'last_sync_at' => BiSyncState::where('organisation_id', $organisation->id)->value('last_success_at'),
+        ] : null;
 
         return Inertia::render('campaign-detail', [
             'company' => $organisation,
             'campaign' => $campaign,
             'preflight' => app(CampaignService::class)->preflight($campaign),
             'stats' => $stats,
+            'lastSendGridFeedbackAt' => ($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live'
+                ? $campaign->recipients()->whereNotNull('last_provider_event_at')->max('last_provider_event_at')
+                : null,
+            'processingStartedAt' => $processingStartedAt,
             'recipients' => $campaign->recipients()->orderBy('id')->paginate(25)->withQueryString(),
             'events' => DeliveryEvent::where('organisation_id', $organisation->id)->where('campaign_id', $campaign->id)->latest('id')->paginate($eventsPerPage, ['*'], 'events_page')->withQueryString(),
             'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->campaign_id', $campaign->id)->orderByDesc('id')->paginate($historyPerPage, ['*'], 'history_page')->withQueryString(),
@@ -175,22 +199,86 @@ class CampaignController extends Controller
             'historyPerPage' => $historyPerPage,
             'canManage' => Gate::allows('manageCampaigns', $organisation),
             'canUseSimulation' => (bool) $request->user()->is_platform_admin,
+            'canUseSmtp' => app(SmtpDeliveryAccess::class)->allows($organisation->id),
+            'canUseBi' => $canUseBi,
+            'biOps' => $biOps,
+            'biImport' => $campaign->bi_list_id ? BiListImport::where('organisation_id', $organisation->id)->where('campaign_id', $campaign->id)->where('bi_list_id', $campaign->bi_list_id)->first(['id', 'bi_list_id', 'list_name', 'status', 'eligibility_status', 'imported_count', 'duplicate_count', 'page_count', 'error_code', 'completed_at']) : null,
         ]);
     }
 
     public function stats(Campaign $c): array
     {
-        $r = $c->recipients();
-        $total = $r->count();
-        $attempts = DeliveryAttempt::where('organisation_id', $c->organisation_id)->whereIn('campaign_recipient_id', $c->recipients()->select('id'));
+        $recipientStates = $c->recipients()->selectRaw('status, COUNT(*) as aggregate')->groupBy('status')->pluck('aggregate', 'status');
+        $attemptStats = DeliveryAttempt::where('organisation_id', $c->organisation_id)
+            ->whereIn('campaign_recipient_id', $c->recipients()->select('id'))
+            ->selectRaw('COUNT(*) as attempts, SUM(CASE WHEN number > 1 THEN 1 ELSE 0 END) as retries')
+            ->first();
+        $providerEvents = DeliveryEvent::where('organisation_id', $c->organisation_id)
+            ->where('campaign_id', $c->id)
+            ->whereIn('provider', ['sendgrid', 'smtp'])
+            ->where('simulated', false)
+            ->selectRaw('type, COUNT(DISTINCT campaign_recipient_id) as aggregate')
+            ->groupBy('type')
+            ->pluck('aggregate', 'type');
+        $processed = $recipientStates->except(['pending', 'deferred', 'submitting', 'uncertain'])->sum();
+        $eligibleAtSnapshot = $recipientStates->sum();
+        $waitingRecipients = (int) ($recipientStates['pending'] ?? 0) + (int) ($recipientStates['deferred'] ?? 0);
+        $queuedRecipients = $c->recipients()
+            ->whereIn('status', ['pending', 'deferred'])
+            ->whereNotNull('queue_reserved_at')
+            ->count();
+        $provider = $c->snapshot['provider'] ?? 'sendgrid';
+        $deliveryMode = $c->snapshot['delivery_mode'] ?? $c->delivery_mode;
+        $queueProgress = $c->recipients()
+            ->selectRaw('SUM(CASE WHEN horizon_enqueued_at IS NOT NULL THEN 1 ELSE 0 END) as handed_to_horizon')
+            ->selectRaw("SUM(CASE WHEN status = 'accepted' AND delivery_status NOT IN ('delivered', 'bounce', 'blocked', 'dropped', 'rejected', 'suppressed', 'failed', 'not_submitted', 'spamreport', 'unsubscribe', 'group_unsubscribe') THEN 1 ELSE 0 END) as awaiting_sendgrid_feedback")
+            ->first();
+        $handedToHorizon = (int) ($queueProgress->handed_to_horizon ?? 0);
+        $awaitingSendGridFeedback = $deliveryMode === 'sendgrid_live' ? (int) ($queueProgress->awaiting_sendgrid_feedback ?? 0) : 0;
+        $submissionLimit = in_array($provider, ['sendgrid', 'smtp'], true)
+            ? (int) config("dispatch.$provider.per_minute", 30)
+            : null;
 
-        return ['audience_at_snapshot' => $c->audience_count, 'suppressed_at_snapshot' => $c->snapshot['suppressed_at_snapshot'] ?? 0, 'other_ineligible_at_snapshot' => $c->snapshot['other_ineligible_at_snapshot'] ?? 0, 'eligible_at_snapshot' => $total, 'excluded_at_snapshot' => $c->excluded_count, 'simulated_attempts' => (clone $attempts)->count(), 'simulated_acceptances' => (clone $r)->where('status', 'accepted')->count(), 'failed' => (clone $r)->where('status', 'failed')->count(), 'suppressed_before_submission' => (clone $r)->where('status', 'suppressed')->count(), 'retries' => (clone $attempts)->where('number', '>', 1)->count(), 'pending_or_deferred' => (clone $r)->whereIn('status', ['pending', 'deferred'])->count()];
+        return [
+            'audience_at_snapshot' => $c->audience_count,
+            'snapshot_processed' => (int) $c->recipient_snapshot_processed,
+            'snapshot_eligible' => (int) $c->recipient_snapshot_eligible,
+            'suppressed_at_snapshot' => $c->snapshot['suppressed_at_snapshot'] ?? 0,
+            'other_ineligible_at_snapshot' => $c->snapshot['other_ineligible_at_snapshot'] ?? 0,
+            'eligible_at_snapshot' => (int) $eligibleAtSnapshot,
+            'excluded_at_snapshot' => $c->excluded_count,
+            'simulated_attempts' => (int) ($attemptStats->attempts ?? 0),
+            'simulated_acceptances' => (int) ($recipientStates['accepted'] ?? 0),
+            'api_acceptances' => (int) ($recipientStates['accepted'] ?? 0),
+            'submission_attempts' => (int) ($attemptStats->attempts ?? 0),
+            'queued_for_horizon' => $queuedRecipients,
+            'handed_to_horizon' => $handedToHorizon,
+            'not_yet_queued' => max(0, $waitingRecipients - $queuedRecipients),
+            'submission_limit_per_minute' => $submissionLimit,
+            'recipients_accepted' => (int) ($recipientStates['accepted'] ?? 0),
+            'awaiting_sendgrid_feedback' => $awaitingSendGridFeedback,
+            'recipients_delivered' => (int) ($providerEvents['delivered'] ?? 0),
+            'recipients_deferred_by_provider' => (int) ($providerEvents['deferred'] ?? 0),
+            'recipients_bounced' => (int) ($providerEvents['bounce'] ?? 0) + (int) ($providerEvents['hard_bounce'] ?? 0),
+            'recipients_blocked' => (int) ($providerEvents['blocked'] ?? 0) + (int) ($providerEvents['sender_rejected'] ?? 0),
+            'recipients_dropped' => (int) ($providerEvents['dropped'] ?? 0),
+            'recipients_complained' => (int) ($providerEvents['spamreport'] ?? 0) + (int) ($providerEvents['complaint'] ?? 0),
+            'recipients_unsubscribed' => (int) ($providerEvents['unsubscribe'] ?? 0) + (int) ($providerEvents['group_unsubscribe'] ?? 0),
+            'sandbox_validated' => (int) ($recipientStates['sandbox_validated'] ?? 0),
+            'failed' => (int) ($recipientStates['failed'] ?? 0),
+            'uncertain' => (int) ($recipientStates['uncertain'] ?? 0),
+            'suppressed_before_submission' => (int) ($recipientStates['suppressed'] ?? 0),
+            'submitting' => (int) ($recipientStates['submitting'] ?? 0),
+            'retries' => (int) ($attemptStats->retries ?? 0),
+            'pending_or_deferred' => $waitingRecipients,
+            'processed' => (int) $processed,
+        ];
     }
 
     public function ready(Organisation $organisation, Campaign $campaign)
     {
         $this->scope($organisation, $campaign, 'manageCampaigns');
-        abort_unless(auth()->user()->is_platform_admin || $campaign->delivery_mode === 'sendgrid_live', 403);
+        abort_unless(auth()->user()->is_platform_admin || in_array($campaign->delivery_mode, ['sendgrid_live', 'smtp_live'], true), 403);
         app(CampaignService::class)->ready($campaign);
 
         return back()->with('success', 'Campaign is ready for the selected delivery mode.');
@@ -199,12 +287,12 @@ class CampaignController extends Controller
     public function schedule(Request $r, Organisation $organisation, Campaign $campaign)
     {
         $this->scope($organisation, $campaign, 'manageCampaigns');
-        abort_unless($r->user()->is_platform_admin || $campaign->delivery_mode === 'sendgrid_live', 403);
+        abort_unless($r->user()->is_platform_admin || in_array($campaign->delivery_mode, ['sendgrid_live', 'smtp_live'], true), 403);
         $d = $r->validate(['scheduled_at' => 'nullable|date|after_or_equal:now', 'confirmation' => 'nullable|in:SEND']);
         $when = isset($d['scheduled_at']) ? Carbon::parse($d['scheduled_at']) : now();
         app(CampaignService::class)->schedule($campaign, $when, ($d['confirmation'] ?? '') === 'SEND');
 
-        return back()->with('success', 'Immutable recipient and content snapshot created for the selected provider mode.');
+        return back()->with('success', 'Campaign accepted for background preparation. Progress will appear here, and we’ll email you when sending starts and finishes.');
     }
 
     public function pause(Organisation $organisation, Campaign $campaign)
@@ -234,7 +322,13 @@ class CampaignController extends Controller
     public function prepareTest(Request $r, Organisation $organisation, Campaign $campaign)
     {
         $this->scope($organisation, $campaign, 'manageCampaigns');
-        $testModes = $r->user()->is_platform_admin ? ['simulation', 'sendgrid_sandbox', 'sendgrid_live'] : ['sendgrid_live'];
+        $testModes = ['sendgrid_live'];
+        if ($r->user()->is_platform_admin) {
+            $testModes = [...$testModes, 'simulation', 'sendgrid_sandbox'];
+        }
+        if (app(SmtpDeliveryAccess::class)->allows($organisation->id)) {
+            $testModes[] = 'smtp_live';
+        }
         $d = $r->validate(['email' => 'required|email:rfc|max:254', 'mode' => ['required', Rule::in($testModes)], 'confirmation' => 'required|in:PREPARE']);
         $contact = Contact::where('organisation_id', $organisation->id)->where('email', strtolower(trim($d['email'])))->first();
         if (! $contact || ! app(EligibilityService::class)->eligible($contact)) {
@@ -292,9 +386,14 @@ class CampaignController extends Controller
         abort_unless(auth()->user()?->is_platform_admin, 403);
         $this->scope($organisation, $campaign);
         abort_unless($recipient->campaign_id === $campaign->id && $recipient->organisation_id === $organisation->id, 404);
-        $c = Contact::where('organisation_id', $organisation->id)->where('email', $recipient->email)->findOrFail($recipient->contact_id);
+        $service = app(UnsubscribeService::class);
+        if ($recipient->contact_id) {
+            $contact = Contact::where('organisation_id', $organisation->id)->where('email', $recipient->email)->findOrFail($recipient->contact_id);
 
-        return response()->json(['url' => app(UnsubscribeService::class)->url($c, $recipient)]);
+            return response()->json(['url' => $service->url($contact, $recipient)]);
+        }
+
+        return response()->json(['url' => $service->urlForRecipient($recipient)]);
     }
 
     public function reporting(Organisation $organisation)

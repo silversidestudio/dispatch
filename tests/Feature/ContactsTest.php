@@ -100,16 +100,19 @@ it('imports through a queued mapping workflow with validation duplicates and ret
     $u = User::factory()->create();
     $o = workspaceFor($u);
     contactFor($o, 'existing@example.test');
-    $this->actingAs($u)->post("/organisations/$o->id/imports", ['source' => 'Upload', 'file' => UploadedFile::fake()->createWithContent('contacts.csv', "email,first_name\nnew@example.test,New\nexisting@example.test,Existing\ninvalid,Bad\n")])->assertRedirect();
+    $list = MailingList::create(['organisation_id' => $o->id, 'name' => 'Imported contacts']);
+    $this->actingAs($u)->post("/organisations/$o->id/imports", ['source' => 'Upload', 'mailing_list_id' => $list->id, 'file' => UploadedFile::fake()->createWithContent('contacts.csv', "email,first_name\nnew@example.test,New\nexisting@example.test,Existing\ninvalid,Bad\n")])->assertRedirect();
     $i = ContactImport::first();
-    $this->post("/organisations/$o->id/imports/$i->id/start", ['mapping' => ['email' => 0, 'first_name' => 1]])->assertRedirect();
+    $this->post("/organisations/$o->id/imports/$i->id/start", ['mailing_list_id' => $list->id, 'confirm_import' => true, 'mapping' => ['email' => 0, 'first_name' => 1]])->assertRedirect();
     Queue::assertPushed(ProcessContactImport::class);
     app(CsvImportService::class)->process($i->fresh());
     $i->refresh();
-    expect($i->successful)->toBe(1);
-    expect($i->rejected)->toBe(2);
+    expect($i->successful)->toBe(2);
+    expect($i->rejected)->toBe(1);
     expect(DB::table('notifications')->where('notifiable_id', $u->id)->where('event_key', "contact-import.completed:$i->id")->exists())->toBeTrue();
     expect(Contact::count())->toBe(2);
+    $existing = Contact::where('email', 'existing@example.test')->first();
+    expect($list->contacts()->where('contacts.id', $existing->id)->exists())->toBeTrue();
     $new = Contact::where('email', 'new@example.test')->first();
     expect($new->eligibility)->toBe('csv_import');
     expect(app(EligibilityService::class)->eligible($new))->toBeTrue();
@@ -130,12 +133,14 @@ it('never restores suppressed addresses through CSV import and keeps eligibility
     $u = User::factory()->create();
     $o = workspaceFor($u);
     $other = workspaceFor($u);
+    $list = MailingList::create(['organisation_id' => $o->id, 'name' => 'Existing list']);
+    $otherList = MailingList::create(['organisation_id' => $other->id, 'name' => 'Other list']);
     foreach (['unsubscribed', 'hard_bounce', 'complaint', 'administratively_blocked'] as $reason) {
         Suppression::create(['organisation_id' => $o->id, 'email' => $reason.'@example.test', 'reason' => $reason]);
     }
     $path = 'imports/policy.csv';
     Storage::put($path, "email\nunsubscribed@example.test\nhard_bounce@example.test\ncomplaint@example.test\nadministratively_blocked@example.test\nnew@example.test\n");
-    $import = ContactImport::create(['organisation_id' => $o->id, 'user_id' => $u->id, 'path' => $path, 'source' => 'User CSV', 'headers' => ['email'], 'mapping' => ['email' => 0], 'status' => 'queued', 'total' => 5]);
+    $import = ContactImport::create(['organisation_id' => $o->id, 'mailing_list_id' => $list->id, 'user_id' => $u->id, 'path' => $path, 'source' => 'User CSV', 'headers' => ['email'], 'mapping' => ['email' => 0], 'status' => 'queued', 'total' => 5]);
     app(CsvImportService::class)->process($import);
     expect($import->fresh()->successful)->toBe(5);
     expect(app(EligibilityService::class)->query($o->id)->pluck('email')->all())->toBe(['new@example.test']);
@@ -143,7 +148,7 @@ it('never restores suppressed addresses through CSV import and keeps eligibility
         expect(Contact::where('organisation_id', $o->id)->where('email', $reason.'@example.test')->value('eligibility'))->toBe($reason);
     }
     expect(EligibilityRecord::where('organisation_id', $o->id)->count())->toBe(1);
-    $importB = ContactImport::create(['organisation_id' => $other->id, 'user_id' => $u->id, 'path' => $path, 'source' => 'Other company CSV', 'headers' => ['email'], 'mapping' => ['email' => 0], 'status' => 'queued', 'total' => 5]);
+    $importB = ContactImport::create(['organisation_id' => $other->id, 'mailing_list_id' => $otherList->id, 'user_id' => $u->id, 'path' => $path, 'source' => 'Other company CSV', 'headers' => ['email'], 'mapping' => ['email' => 0], 'status' => 'queued', 'total' => 5]);
     app(CsvImportService::class)->process($importB);
     expect(app(EligibilityService::class)->query($other->id)->count())->toBe(5);
     $new = Contact::where('organisation_id', $o->id)->where('email', 'new@example.test')->firstOrFail();
@@ -203,6 +208,7 @@ it('imports legacy unsubscribes as company-wide suppression without creating con
     Storage::put('imports/active-contacts.csv', "email\nold@example.test\n");
     $contactImport = ContactImport::create([
         'organisation_id' => $organisation->id,
+        'mailing_list_id' => MailingList::create(['organisation_id' => $organisation->id, 'name' => 'Active contacts'])->id,
         'user_id' => $user->id,
         'path' => 'imports/active-contacts.csv',
         'source' => 'Active contact list',

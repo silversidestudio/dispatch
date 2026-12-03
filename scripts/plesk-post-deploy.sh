@@ -47,17 +47,14 @@ MAINTENANCE_ACTIVE=1
 
 "$COMPOSER_BIN" install --no-dev --prefer-dist --no-interaction --optimize-autoloader
 
-# Plesk may run deploy actions in a non-interactive shell. Initialise nodenv
-# explicitly and select the version pinned in the repository.
+# Plesk runs deploy actions non-interactively. Add nodenv's shims directly;
+# evaluating `nodenv init` can emit shell-specific `source` commands that fail
+# when the hook is launched by Plesk's /bin/sh wrapper.
 if [[ -n "${NODENV_ROOT:-}" ]]; then
     export PATH="$NODENV_ROOT/bin:$NODENV_ROOT/shims:$PATH"
 elif [[ -x "$HOME/.nodenv/bin/nodenv" ]]; then
     export NODENV_ROOT="$HOME/.nodenv"
     export PATH="$NODENV_ROOT/bin:$NODENV_ROOT/shims:$PATH"
-fi
-
-if command -v nodenv >/dev/null 2>&1; then
-    eval "$(nodenv init - bash)"
 fi
 
 if [[ ! -f "$APP_DIR/.node-version" ]]; then
@@ -84,6 +81,9 @@ if [[ "$NODE_ACTUAL" != "v$NODE_VERSION" && "$NODE_ACTUAL" != "v$NODE_VERSION."*
     exit 1
 fi
 
+# Modern npm versions require explicit approval for dependency lifecycle
+# scripts. esbuild's locked install script validates its platform binary;
+# approve only that package and keep all other install scripts blocked.
 npm ci --no-audit --no-fund
 npm run build
 

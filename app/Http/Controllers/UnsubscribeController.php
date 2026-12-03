@@ -12,12 +12,12 @@ class UnsubscribeController extends Controller
     public function show(Request $r, string $token)
     {
         try {
-            app(UnsubscribeService::class)->contact($token);
+            app(UnsubscribeService::class)->validateToken($token);
         } catch (\Throwable) {
             abort(404);
         }
 
-return Inertia::render('unsubscribe', ['action' => $r->getRequestUri(), 'done' => false]);
+        return Inertia::render('unsubscribe', ['action' => $r->getRequestUri(), 'done' => false]);
     }
 
     public function store(Request $r, string $token)
@@ -28,6 +28,6 @@ return Inertia::render('unsubscribe', ['action' => $r->getRequestUri(), 'done' =
             abort(404);
         }
 
-return Inertia::render('unsubscribe', ['action' => '', 'done' => true]);
+        return Inertia::render('unsubscribe', ['action' => '', 'done' => true]);
     }
 }

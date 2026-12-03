@@ -9,6 +9,9 @@ use App\Models\CampaignRecipient;
 use App\Models\Contact;
 use App\Models\DeliveryAttempt;
 use App\Models\Organisation;
+use App\Models\Suppression;
+use App\Services\BiEligibilityService;
+use App\Services\BiIntegrationAccess;
 use App\Services\CampaignService;
 use App\Services\EligibilityService;
 use App\Services\EmailContentService;
@@ -52,9 +55,18 @@ class DeliverRecipient implements ShouldQueue
             if (Organisation::whereKey($c->organisation_id)->value('status') !== 'active') {
                 return;
             }
-            $contact = Contact::where('organisation_id', $c->organisation_id)->whereKey($r->contact_id)->lockForUpdate()->first();
-            if (! $contact || $contact->email !== $r->email || ! app(EligibilityService::class)->eligibleForAudience($contact, $c->audience_type, $c->audience_id, $c->snapshot['audience']['rules'] ?? null)) {
-                $r->update(['status' => 'suppressed']);
+            $isBi = $r->bi_contact_id !== null;
+            $contact = $r->contact_id ? Contact::where('organisation_id', $c->organisation_id)->whereKey($r->contact_id)->lockForUpdate()->first() : null;
+            $eligible = $isBi
+                ? app(BiIntegrationAccess::class)->allows($r->organisation_id) && app(BiEligibilityService::class)->hasCurrentApproval($r)
+                : $contact && $contact->email === $r->email && app(EligibilityService::class)->eligibleForAudience($contact, $c->audience_type, $c->audience_id, $c->snapshot['audience']['rules'] ?? null);
+            if ($isBi && (! app(BiIntegrationAccess::class)->allows($r->organisation_id) || ! app(BiEligibilityService::class)->hasCurrentApproval($r))) {
+                $r->update(['status' => 'deferred', 'next_attempt_at' => now()->addMinute(), 'bi_approval_status' => app(BiIntegrationAccess::class)->allows($r->organisation_id) ? 'expired' : 'integration_disabled']);
+
+                return;
+            }
+            if (! $eligible || Suppression::where('organisation_id', $r->organisation_id)->where('email', strtolower(trim($r->email)))->exists()) {
+                $r->update(['status' => 'suppressed', 'delivery_status' => 'suppressed', 'queue_reserved_at' => null]);
                 $service->event($r, 'suppressed', 'suppressed-'.$r->id);
 
                 return;
@@ -63,7 +75,8 @@ class DeliverRecipient implements ShouldQueue
                 throw new \RuntimeException('External delivery is not authorised.');
             }
             $number = $r->attempt_count + 1;
-            $values = [...$r->personalisation, 'sender_name' => $c->snapshot['sender_name'], 'sender_address' => $c->snapshot['sender_address'], 'unsubscribe_url' => $c->snapshot['unsubscribe_base'].app(UnsubscribeService::class)->url($contact)];
+            $unsubscribeUrl = $isBi ? app(UnsubscribeService::class)->urlForRecipient($r) : app(UnsubscribeService::class)->url($contact);
+            $values = [...$r->personalisation, 'sender_name' => $c->snapshot['sender_name'], 'sender_address' => $c->snapshot['sender_address'], 'unsubscribe_url' => $c->snapshot['unsubscribe_base'].$unsubscribeUrl];
             $content = app(EmailContentService::class);
             $result = app(SimulatedDeliveryProvider::class)->submit(new DeliveryMessage('recipient-'.$r->id, $r->email, $c->snapshot['sender_email'], $c->snapshot['subject'], $content->render($c->snapshot['html'], $values), $content->personaliseText($c->snapshot['text_body'], $values), $c->snapshot['reply_to'] ?? null), $number);
             $service->event($r, 'submitted', 'submitted-'.$r->id.'-'.$number, ['attempt' => $number]);
@@ -71,6 +84,7 @@ class DeliverRecipient implements ShouldQueue
             $r->attempt_count = $number;
             $r->provider_message_id = $result->messageId;
             $r->status = $result->outcome === 'deferred' ? 'deferred' : ($result->outcome === 'accepted' ? 'accepted' : 'failed');
+            $r->queue_reserved_at = null;
             $r->next_attempt_at = $result->outcome === 'deferred' ? now()->addSeconds(config('dispatch.retry_seconds')) : null;
             $r->save();
             $service->event($r, $result->outcome, 'attempt-'.$r->id.'-'.$number, ['attempt' => $number, 'provider_message_id' => $result->messageId]);
@@ -98,9 +112,9 @@ class DeliverRecipient implements ShouldQueue
                 $r->update(['status' => 'uncertain']);
             }
             if (in_array($r->status, ['pending', 'deferred'])) {
-                $r->update(['status' => 'failed']);
+                $r->update(['status' => 'failed', 'queue_reserved_at' => null]);
                 app(CampaignService::class)->event($r, 'failed', 'worker-failed-'.$r->id, ['reason' => 'Worker retries exhausted.']);
-            } if (config('dispatch.provider') !== 'simulation') {
+            } if (($c->snapshot['provider'] ?? 'simulation') !== 'simulation') {
                 $c->update(['status' => 'failed']);
             }
 

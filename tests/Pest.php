@@ -1,5 +1,7 @@
 <?php
 
+use App\Jobs\BuildCampaignRecipientSnapshot;
+use App\Models\Campaign;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -47,4 +49,18 @@ expect()->extend('toBeOne', function () {
 function something()
 {
     // ..
+}
+
+function buildCampaignRecipientSnapshot(Campaign $campaign): void
+{
+    for ($batch = 0; $batch < 100; $batch++) {
+        $campaign->refresh();
+        if ($campaign->recipient_snapshot_status !== 'building') {
+            return;
+        }
+
+        (new BuildCampaignRecipientSnapshot($campaign->id))->handle();
+    }
+
+    throw new RuntimeException('Campaign recipient snapshot did not finish within 100 batches.');
 }

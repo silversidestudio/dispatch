@@ -9,6 +9,9 @@
         "format:check": "prettier --check resources/",
         "lint": "eslint . --fix"
     },
+    "allowScripts": {
+        "esbuild": true
+    },
     "devDependencies": {
         "@eslint/js": "^9.19.0",
         "@playwright/test": "^1.64.1",

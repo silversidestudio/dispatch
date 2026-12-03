@@ -1,0 +1,1 @@
+{"decisions":[{"contact_id":"contact-1001","email":"one@example.test","approved":true,"expires_at":"2026-12-01T12:00:00Z"},{"contact_id":"contact-1002","email":"two@example.test","approved":false,"expires_at":null}]}

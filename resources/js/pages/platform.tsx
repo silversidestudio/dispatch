@@ -18,10 +18,12 @@ type Props = {
     logs: { id: number; action: string; organisation_id: number | null; created_at: string }[];
     filters: { search: string; status?: string };
     runtime: Record<string, string>;
+    features: { bi: { configured: boolean; enabled: boolean; available: boolean } };
 };
-export default function Platform({ organisationPage: organisations, users, stats, logs, filters, runtime }: Props) {
+export default function Platform({ organisationPage: organisations, users, stats, logs, filters, runtime, features }: Props) {
     const create = useForm({ name: '', owner_email: '' });
     const f = useForm({ search: filters.search, status: filters.status ?? '' });
+    const bi = useForm({ bi_enabled: features.bi.enabled });
     return (
         <Workspace
             title="Platform administration"
@@ -68,6 +70,43 @@ export default function Platform({ organisationPage: organisations, users, stats
                     </Button>
                 </form>
                 <Errors errors={create.errors} />
+            </Panel>
+            <Panel title="Optional platform tools" description="Control features that are available across this installation. Organisation access is still restricted separately.">
+                <form
+                    className="flex flex-wrap items-center justify-between gap-4"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        bi.patch('/platform/features');
+                    }}
+                >
+                    <div className="min-w-0 flex-1">
+                        <p className="font-medium">Business Intelligence audience source</p>
+                        <p className="text-muted-foreground mt-1 text-sm">
+                            {features.bi.available
+                                ? 'BI tools are enabled for explicitly authorised organisations.'
+                                : features.bi.enabled
+                                  ? 'BI tools are off because this installation is not configured for BI access.'
+                                  : features.bi.configured
+                                    ? 'BI access is configured for approved organisations, but the tools are currently off.'
+                                    : 'Off. Add the BI connection and authorised organisation in the server configuration before enabling.'}
+                        </p>
+                    </div>
+                    <label className="flex min-h-11 items-center gap-3 rounded-lg border px-3 text-sm">
+                        <input
+                            aria-label="Enable Business Intelligence tools"
+                            type="checkbox"
+                            className="accent-primary size-4"
+                            checked={bi.data.bi_enabled}
+                            disabled={(!features.bi.configured && !features.bi.enabled) || bi.processing}
+                            onChange={(event) => bi.setData('bi_enabled', event.target.checked)}
+                        />
+                        <span>{features.bi.enabled ? 'Enabled' : 'Disabled'}</span>
+                    </label>
+                    <Button disabled={bi.processing || (!features.bi.configured && !bi.data.bi_enabled)}>
+                        {bi.processing ? 'Saving…' : 'Save BI setting'}
+                    </Button>
+                    <Errors errors={bi.errors} />
+                </form>
             </Panel>
             <Panel title="Organisations">
                 <form

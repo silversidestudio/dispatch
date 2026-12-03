@@ -2,6 +2,7 @@
 
 use App\Delivery\DeliveryMessage;
 use App\Delivery\SendGridDeliveryProvider;
+use App\Http\Controllers\CampaignController;
 use App\Jobs\ProcessSendGridWebhook;
 use App\Jobs\PumpCampaigns;
 use App\Models\Contact;
@@ -36,6 +37,7 @@ function sgFixture(): array
     $s = app(CampaignService::class);
     $s->ready($c);
     $s->schedule($c->fresh(), now(), true);
+    buildCampaignRecipientSnapshot($c);
     (new PumpCampaigns)->handle();
     $r = $c->recipients()->where('email', 'success@example.test')->first();
 
@@ -213,6 +215,29 @@ it('deduplicates signed events and resists out of order status regression', func
     expect(DeliveryEvent::where('type', 'delivered')->count())->toBe(1);
     expect($r->fresh()->delivery_status)->toBe('delivered');
 });
+it('keeps completed live campaigns waiting until each accepted SendGrid recipient has a final outcome', function () {
+    [$u, $o, $c, $r] = sgFixture();
+    $recipients = $c->recipients()->orderBy('id')->get();
+    $first = $recipients[0];
+    $second = $recipients[1];
+    $first->update(['status' => 'accepted', 'delivery_status' => 'processed']);
+    $second->update(['status' => 'accepted', 'delivery_status' => 'processed']);
+    ingestSg(sgEvent(sgAttempt($second), 'delivered', ['email' => $second->email]));
+    $recipients[2]->update(['status' => 'suppressed', 'delivery_status' => 'suppressed']);
+    $c->update(['status' => 'completed']);
+
+    $stats = app(CampaignController::class)->stats($c->fresh());
+
+    expect($stats['awaiting_sendgrid_feedback'])->toBe(1)
+        ->and($stats['recipients_accepted'])->toBe(2)
+        ->and($stats['recipients_delivered'])->toBe(1);
+
+    ingestSg(sgEvent(sgAttempt($first), 'bounce'));
+    $stats = app(CampaignController::class)->stats($c->fresh());
+
+    expect($stats['awaiting_sendgrid_feedback'])->toBe(0)
+        ->and($stats['recipients_bounced'])->toBe(1);
+});
 it('quarantines mismatched recipient correlation rather than crossing tenants', function () {
     [$u,$o,$c,$r] = sgFixture();
     $a = sgAttempt($r);
@@ -250,7 +275,7 @@ it('ignores tracking events disabled in the immutable campaign snapshot', functi
 it('suppresses complaints hard bounces and provider unsubscribes', function (string $type, string $reason) {
     [$u,$o,$c,$r] = sgFixture();
     $a = sgAttempt($r);
-    ingestSg(sgEvent($a, $type, ['type' => 'bounce']));
+    ingestSg(sgEvent($a, $type, ['type' => 'bounce', ...($type === 'bounce' ? ['response' => '550 5.1.1 mailbox does not exist'] : [])]));
     $this->assertDatabaseHas('suppressions', ['organisation_id' => $o->id, 'email' => $r->email, 'reason' => $reason]);
 })->with([['spamreport', 'complaint'], ['bounce', 'hard_bounce'], ['unsubscribe', 'unsubscribed']]);
 it('processes signed one click POST without a session while GET is harmless', function () {

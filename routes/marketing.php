@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AnalyticsController;
 use App\Http\Controllers\AudienceController as A;
+use App\Http\Controllers\BiIntegrationController;
 use App\Http\Controllers\CampaignController;
 use App\Http\Controllers\ContactController as C;
 use App\Http\Controllers\ContactPrivacyController;
@@ -9,6 +10,7 @@ use App\Http\Controllers\ContentController;
 use App\Http\Controllers\ImportController as I;
 use App\Http\Controllers\ProviderController;
 use App\Http\Controllers\SendGridWebhookController;
+use App\Http\Controllers\SmtpWebhookController;
 use App\Http\Controllers\SubscriptionController;
 use App\Http\Controllers\SuppressionController;
 use App\Http\Controllers\UnsubscribeController;
@@ -78,6 +80,9 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
 Route::get('/unsubscribe/{token}', [UnsubscribeController::class, 'show'])->middleware(['signed:relative', 'throttle:30,1'])->name('unsubscribe.show');
 Route::post('/unsubscribe/{token}', [UnsubscribeController::class, 'store'])->middleware(['signed:relative', 'throttle:30,1']);
 Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')->group(function () {
+    Route::get('bi/lists', [BiIntegrationController::class, 'lists']);
+    Route::post('campaigns/{campaign}/bi-imports', [BiIntegrationController::class, 'startImport']);
+    Route::get('campaigns/{campaign}/bi-imports', [BiIntegrationController::class, 'importStatus']);
     $c = CampaignController::class;
     Route::get('campaigns', [$c, 'index']);
     Route::get('campaigns/create', [$c, 'create']);
@@ -99,6 +104,7 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
     Route::get('reports', [$c, 'reporting']);
 });
 Route::post('/webhooks/sendgrid/{organisation}', SendGridWebhookController::class)->middleware('throttle:300,1');
+Route::post('/webhooks/smtp/{organisation}', SmtpWebhookController::class)->middleware('throttle:120,1');
 Route::get('/one-click/{token}', fn () => response('Use the visible unsubscribe link to confirm your preference.', 200))->middleware(['signed:relative', 'throttle:30,1'])->name('unsubscribe.oneclick');
 Route::post('/one-click/{token}', function (Request $request, string $token) {
     abort_unless($request->input('List-Unsubscribe') === 'One-Click', 422);

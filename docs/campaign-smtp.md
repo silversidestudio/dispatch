@@ -1,0 +1,11 @@
+# Campaign SMTP and feedback callbacks
+
+Campaign SMTP is separate from Laravel's account/system email transport. System verification, password reset and invitations continue to use the existing `MAIL_*` configuration.
+
+Campaign SMTP is disabled by default. It requires explicit `DISPATCH_SMTP_ENABLED`, `DISPATCH_SMTP_LIVE_SENDING_ENABLED`, installation-level host/credentials, an allowlisted organisation ID, and an exact allowed sender address. Live campaigns still require the normal explicit `SEND` confirmation and provider readiness checks. SMTP submission uses a stable per-attempt message ID and `X-Dispatch-Correlation-ID`. Ambiguous connection failures remain `uncertain` and are not blindly retried. Rate limiting and the existing restricted pilot budget apply.
+
+A generic SMTP server does not provide reliable delivery, open or click callbacks by itself. Dispatch exposes `POST /webhooks/smtp/{organisation}` for an independently configured relay/feedback component. It authenticates the raw body using `X-Dispatch-Timestamp` and `X-Dispatch-Signature`, where the signature is lowercase hex HMAC-SHA256 of `timestamp + "." + raw_body` with `DISPATCH_SMTP_WEBHOOK_SECRET`. Callback IDs are deduplicated; the organisation is taken from the route and correlation is matched to Dispatch's attempt. Unmatched callbacks are quarantined. Do not enable feedback until the sender-side callback can produce this exact signed format.
+
+Accepted callback event types are `accepted`, `delivered`, `temporary_failure`, `permanent_recipient_failure`, `sender_policy_rejection`, `open`, `click`, `unsubscribe`, `complaint` and `objection`. Only `permanent_recipient_failure` creates a hard-bounce suppression; temporary and sender-policy failures never do. Unsubscribe, objection and complaint block locally first. BI-backed campaigns also enqueue the corresponding suppression feedback transactionally.
+
+Generic SMTP does not rewrite links or generate open pixels. Dispatch therefore blocks open/click tracking settings for SMTP campaigns. If a future relay independently supports tracking and signed callbacks, that should be added as a separately specified provider capability rather than inferred from SMTP acceptance. Relay acceptance is not proof of receiving-server delivery or inbox placement.

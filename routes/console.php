@@ -3,12 +3,20 @@
 use App\Delivery\SubmissionResult;
 use App\Jobs\ProcessSendGridWebhook;
 use App\Jobs\PumpCampaigns;
+use App\Jobs\SendBiDeliveryFeedback;
+use App\Jobs\SendBiSuppressionFeedback;
+use App\Jobs\SendCampaignStatusEmail;
+use App\Jobs\SyncBiChangeFeed;
 use App\Models\AuditLog;
+use App\Models\BiDeliveryOutbox;
+use App\Models\BiFeedbackOutbox;
 use App\Models\DeliveryAttempt;
 use App\Models\DeliveryEvent;
 use App\Models\MailingListSubscription;
+use App\Models\Organisation;
 use App\Models\User;
 use App\Models\WebhookBatch;
+use App\Services\BiIntegrationAccess;
 use App\Services\SendGridSubmissionService;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -63,8 +71,8 @@ Artisan::command('development:verify {email}', function () {
 
 Artisan::command('dispatch:tick', function () {
     app(PumpCampaigns::class)->handle();
-    $this->info('Due simulation work dispatched.');
-})->purpose('Recover due scheduled campaigns and deferred simulation recipients');
+    $this->info('Due campaign work dispatched.');
+})->purpose('Recover due campaigns and queue a bounded batch of recipient work');
 Schedule::command('dispatch:tick')->everyMinute()->withoutOverlapping();
 
 Artisan::command('dispatch:recover-submissions', function () {
@@ -77,6 +85,19 @@ Artisan::command('dispatch:recover-submissions', function () {
     $this->info('Uncertain submissions held; pending webhook batches requeued.');
 });
 Schedule::command('dispatch:recover-submissions')->everyMinute()->withoutOverlapping();
+Artisan::command('dispatch:retry-campaign-notifications', function () {
+    $pendingBefore = now()->subMinute();
+    $queued = DB::table('campaign_notification_outbox')
+        ->where('status', 'pending')
+        ->where('updated_at', '<=', $pendingBefore)
+        ->orderBy('id')->limit(100)->pluck('id');
+    foreach ($queued as $id) {
+        DB::table('campaign_notification_outbox')->where('id', $id)->update(['status' => 'queued', 'updated_at' => now()]);
+        SendCampaignStatusEmail::dispatch((int) $id);
+    }
+    $this->info('Queued '.$queued->count().' campaign status email(s) for delivery or retry.');
+});
+Schedule::command('dispatch:retry-campaign-notifications')->everyMinute()->withoutOverlapping();
 Artisan::command('dispatch:prune-feedback', function () {
     $b = WebhookBatch::where('status', 'completed')->where('created_at', '<', now()->subDays(max(1, config('dispatch.retention.webhook_days'))))->delete();
     $e = DeliveryEvent::whereIn('type', ['open', 'click'])->where('created_at', '<', now()->subDays(max(1, config('dispatch.retention.engagement_days'))))->delete();
@@ -91,6 +112,34 @@ Artisan::command('dispatch:prune-subscription-requests', function () {
     $this->info("Removed $deleted expired, unconfirmed subscription requests.");
 })->purpose('Remove expired unconfirmed public subscription requests after 30 days');
 Schedule::command('dispatch:prune-subscription-requests')->daily();
+
+Artisan::command('dispatch:bi-sync', function () {
+    $ids = array_map('intval', config('dispatch.bi.organisation_ids', []));
+    $queued = 0;
+    foreach (Organisation::whereIn('id', $ids)->get() as $organisation) {
+        if (app(BiIntegrationAccess::class)->allows($organisation->id)) {
+            SyncBiChangeFeed::dispatch($organisation->id);
+            $queued++;
+        }
+    }
+    $this->info("Queued BI change-feed sync for $queued authorised workspace(s).");
+})->purpose('Queue change-feed sync only for explicitly enabled BI workspaces');
+Schedule::command('dispatch:bi-sync')->everyFiveMinutes()->withoutOverlapping();
+
+Artisan::command('dispatch:bi-feedback-retry', function () {
+    $ids = array_map('intval', config('dispatch.bi.organisation_ids', []));
+    $queued = 0;
+    BiFeedbackOutbox::whereIn('organisation_id', $ids)->where('status', 'pending')->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))->limit(200)->pluck('id')->each(function ($id) use (&$queued) {
+        SendBiSuppressionFeedback::dispatch($id);
+        $queued++;
+    });
+    BiDeliveryOutbox::whereIn('organisation_id', $ids)->where('status', 'pending')->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))->limit(200)->pluck('id')->each(function ($id) use (&$queued) {
+        SendBiDeliveryFeedback::dispatch($id);
+        $queued++;
+    });
+    $this->info("Queued $queued pending BI feedback item(s).");
+})->purpose('Retry pending BI feedback without exposing stored event payloads');
+Schedule::command('dispatch:bi-feedback-retry')->everyFiveMinutes()->withoutOverlapping();
 
 Artisan::command('dispatch:launch-check', function () {
     $checks = [
