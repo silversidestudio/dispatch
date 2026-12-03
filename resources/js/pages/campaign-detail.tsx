@@ -10,7 +10,7 @@ import { readableLabel } from '@/lib/labels';
 import { SharedData } from '@/types';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { CalendarClock, ChevronDown, CircleCheckBig, LoaderCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Campaign } from './campaigns';
 
 type ProgressRow = { label: string; value: number; detail?: string };
@@ -133,6 +133,8 @@ export default function Detail({
     const base = `/organisations/${company.id}/campaigns/${campaign.id}`;
     const canManageCampaign = canManage && !campaign.archived_at && (canUseSimulation || mode === 'sendgrid_live' || (mode === 'smtp_live' && canUseSmtp));
     const f = useForm({ scheduled_at: '', confirmation: '' });
+    const [startRequestPending, setStartRequestPending] = useState(false);
+    const startRequestLock = useRef(false);
     const test = useForm({ email: '', mode: canUseSimulation ? 'simulation' : mode === 'smtp_live' && canUseSmtp ? 'smtp_live' : 'sendgrid_live', confirmation: 'PREPARE' });
     const [testOptionsOpen, setTestOptionsOpen] = useState(false);
     const [link, setLink] = useState('');
@@ -495,8 +497,16 @@ export default function Detail({
                             className="mt-5 flex flex-wrap items-end gap-3"
                             onSubmit={(e) => {
                                 e.preventDefault();
+                                if (startRequestLock.current) return;
+                                startRequestLock.current = true;
+                                setStartRequestPending(true);
                                 const utc = f.data.scheduled_at ? new Date(f.data.scheduled_at).toISOString() : '';
-                                router.post(base + '/schedule', { scheduled_at: utc, confirmation: f.data.confirmation });
+                                router.post(base + '/schedule', { scheduled_at: utc, confirmation: f.data.confirmation }, {
+                                    onFinish: () => {
+                                        startRequestLock.current = false;
+                                        setStartRequestPending(false);
+                                    },
+                                });
                             }}
                         >
                             <div className="bg-muted/40 w-full min-w-0 rounded-lg border p-3 text-sm">
@@ -515,12 +525,14 @@ export default function Detail({
                             {campaign.delivery_mode === 'sendgrid_live' && (
                                 <Field label="Type SEND to confirm" value={f.data.confirmation} change={(v) => f.setData('confirmation', v)} />
                             )}
-                            <Button>
-                                {campaign.delivery_mode === 'simulation'
-                                    ? 'Start simulation'
-                                    : campaign.delivery_mode === 'sendgrid_sandbox'
-                                      ? 'Start sandbox check'
-                                      : 'Confirm and start sending'}
+                            <Button disabled={startRequestPending} aria-busy={startRequestPending}>
+                                {startRequestPending
+                                    ? 'Starting campaign…'
+                                    : campaign.delivery_mode === 'simulation'
+                                      ? 'Start simulation'
+                                      : campaign.delivery_mode === 'sendgrid_sandbox'
+                                        ? 'Start sandbox check'
+                                        : 'Confirm and start sending'}
                             </Button>
                             <p className="text-muted-foreground w-full text-xs">
                                 Leave the time empty to start preparation straight away. {campaign.delivery_mode === 'simulation' ? 'No emails will be sent.' : 'Sending begins after the audience has been checked and prepared.'}
