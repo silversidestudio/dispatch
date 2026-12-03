@@ -3,11 +3,12 @@ import { DeliveryStatus } from '@/components/delivery-status';
 import { EmailPreview } from '@/components/email-preview';
 import { Company, Field, Metrics, Page, Pages, Select } from '@/components/marketing';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Errors, Panel, Workspace } from '@/components/workspace';
 import { readableLabel } from '@/lib/labels';
 import { SharedData } from '@/types';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { CalendarClock, CircleCheckBig, LoaderCircle } from 'lucide-react';
+import { CalendarClock, ChevronDown, CircleCheckBig, LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Campaign } from './campaigns';
 
@@ -71,6 +72,8 @@ export default function Detail({
     const waitingForSendGridFeedback = campaign.status === 'completed' && mode === 'sendgrid_live' && awaitingSendGridFeedback > 0;
     const progressPanelVisible = campaign.status === 'processing' || campaign.status === 'completed';
     const progressComplete = campaign.status === 'completed' && !waitingForSendGridFeedback;
+    const [progressExpanded, setProgressExpanded] = useState<boolean | null>(null);
+    const showProgressDetails = progressExpanded ?? !progressComplete;
     const progressRows: ProgressRow[] = mode === 'simulation'
         ? [
               { label: 'Eligible recipients in snapshot', value: eligibleCount },
@@ -270,6 +273,7 @@ export default function Detail({
                 </div>
             )}
             {progressPanelVisible && (
+                <Collapsible open={showProgressDetails} onOpenChange={setProgressExpanded}>
                 <section className={`mb-5 overflow-hidden rounded-xl border ${progressComplete ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-amber-500/30 bg-amber-500/5'}`}>
                     <div className={`flex items-start gap-3 border-b px-4 py-3 ${progressComplete ? 'border-emerald-500/20' : 'border-amber-500/20'}`}>
                         {progressComplete ? (
@@ -293,7 +297,16 @@ export default function Detail({
                                         : `Accepted by ${liveProviderName} means the relay accepted the message. It does not confirm delivery.`}
                             </p>
                         </div>
+                        {progressComplete && (
+                            <CollapsibleTrigger asChild>
+                                <Button variant="ghost" size="sm" className="group ml-auto shrink-0">
+                                    {showProgressDetails ? 'Hide details' : 'More details'}
+                                    <ChevronDown className="transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+                                </Button>
+                            </CollapsibleTrigger>
+                        )}
                     </div>
+                    <CollapsibleContent>
                     <div className="px-4 py-2">
                         <table className="w-full table-fixed text-sm">
                             <thead className="sr-only">
@@ -312,6 +325,7 @@ export default function Detail({
                             </tbody>
                         </table>
                     </div>
+                    </CollapsibleContent>
                     <div className={`border-t px-4 py-3 text-xs ${progressComplete ? 'border-emerald-500/20' : 'border-amber-500/20'}`}>
                         {mode !== 'simulation' && stats.submission_limit_per_minute != null && (
                             <p className="text-muted-foreground">Provider limit: up to {Number(stats.submission_limit_per_minute).toLocaleString()} requests per minute. Deferred attempts retry automatically.</p>
@@ -323,6 +337,7 @@ export default function Detail({
                         </div>
                     </div>
                 </section>
+                </Collapsible>
             )}
             {campaign.status === 'failed' && campaign.recipient_snapshot_error && (
                 <div className="mb-5 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm" role="alert">
