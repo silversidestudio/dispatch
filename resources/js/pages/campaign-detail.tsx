@@ -378,12 +378,41 @@ export default function Detail({
                     </form>
                 </Panel>
             )}
-            <div className="text-muted-foreground flex flex-wrap items-center justify-between gap-3 text-sm">
-                <p>Draft · Preview · Review · Schedule</p>
-                <Button asChild size="sm" variant="outline">
-                    <a href="#email-preview">Review email preview</a>
-                </Button>
-            </div>
+            {!campaign.snapshot && ['draft', 'ready'].includes(campaign.status) && (
+                <section className="bg-card mb-5 rounded-xl border p-4" aria-label="Campaign workflow">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <h2 className="font-semibold">Campaign workflow</h2>
+                                <span className="bg-primary/10 text-primary rounded-full px-2.5 py-1 text-xs font-medium">Step 3 of 4 · Review</span>
+                            </div>
+                            <p className="text-muted-foreground mt-1 text-sm">Check the sender, audience and email below before scheduling.</p>
+                        </div>
+                        <Button asChild size="sm" variant="outline">
+                            <a href="#email-preview">Review email preview</a>
+                        </Button>
+                    </div>
+                    <ol className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Campaign steps">
+                        {['Draft', 'Preview', 'Review', 'Schedule'].map((step, index) => {
+                            const current = index === 2;
+
+                            return (
+                                <li
+                                    key={step}
+                                    aria-current={current ? 'step' : undefined}
+                                    className={`flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-sm ${current ? 'border-primary bg-primary/5 text-foreground font-medium' : 'text-muted-foreground bg-muted/20 border-border'}`}
+                                >
+                                    <span className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs ${current ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
+                                        {index + 1}
+                                    </span>
+                                    <span>{step}</span>
+                                    {current && <span className="text-primary ml-auto text-xs">Current</span>}
+                                </li>
+                            );
+                        })}
+                    </ol>
+                </section>
+            )}
             <Panel title="Final campaign review">
                 <div
                     className={
