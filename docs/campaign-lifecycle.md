@@ -10,7 +10,7 @@ Only drafts without a snapshot can be edited. Duplicate creates a new draft with
 
 ## Pre-flight
 
-Required: active company, company postal address, tenant-owned sender identity, non-empty subject/HTML/plain text, sender-address footer placeholder, unsubscribe placeholder in both bodies, a valid tenant-owned list/segment and at least one eligible contact. The campaign recipient cap defaults to 10,000 and is configurable. Unknown eligibility, suppression and archived contacts are excluded. Simulation remains the default; SendGrid sandbox/live use separate explicit modes and the Phase 1C gates below. A successful simulation never verifies a sender.
+Required: active company, company postal address, tenant-owned sender identity, non-empty subject/HTML/plain text, sender-address footer placeholder, unsubscribe placeholder in both bodies, a valid tenant-owned list/segment and at least one eligible contact. The campaign recipient cap defaults to 65,000 and is configurable. Unknown eligibility, suppression and archived contacts are excluded. Simulation remains the default; SendGrid sandbox/live use separate explicit modes and the Phase 1C gates below. A successful simulation never verifies a sender.
 
 ## Snapshot and scheduling
 
@@ -22,7 +22,7 @@ When due, `dispatch:tick` moves the campaign into processing and starts a backgr
 
 The previous `DISPATCH_CAMPAIGN_MAX_JOBS_PER_TICK` and `DISPATCH_CAMPAIGN_DISPATCH_BATCH_SIZE` settings no longer limit queue fan-out and can be removed from server environment files. `DISPATCH_CAMPAIGN_ENQUEUE_BATCH_SIZE` controls only the size of each fast Redis queueing chunk (default 1,000; maximum 5,000); it is not a per-minute cap. After deploying, refresh Laravel's cached configuration and restart Horizon so it begins listening to the `campaign-control` queue.
 
-In-app notifications are sent to the campaign creator and the user who scheduled it when sending starts, and when submission processing finishes. The completion notice reports provider acceptance and failures; later delivery feedback can still update the report. For large audiences, the campaign recipient cap can be configured with `DISPATCH_MAX_CAMPAIGN_RECIPIENTS` (default 10,000). Raising this cap does not increase the provider rate limit.
+In-app notifications are sent to the campaign creator and the user who scheduled it when sending starts, and when submission processing finishes. The completion notice reports provider acceptance and failures; later delivery feedback can still update the report. `DISPATCH_MAX_CAMPAIGN_RECIPIENTS` sets the platform ceiling (default 65,000); each workspace can set a lower limit in Workspace settings. Live SendGrid campaigns must choose a batch size from 50 to 20,000 recipients. `DISPATCH_CAMPAIGN_PACING_INTERVAL_HOURS` sets the platform-controlled gap (default seven hours) between batches. Raising a recipient cap does not increase the provider rate limit.
 
 ## Reporting definitions
 
@@ -52,4 +52,4 @@ The campaign page polls every five seconds while work is active and shows checke
 
 Provider submission is controlled separately from queueing. `SENDGRID_REQUESTS_PER_MINUTE` (default 60) and `DISPATCH_SMTP_REQUESTS_PER_MINUTE` (default 30) are enforced immediately before each external request across concurrent workers. A recipient that reaches the provider limit is deferred for a later attempt; Dispatch does not send it early. At 60 per minute, 60,000 live submissions take at least about 16 hours 40 minutes, before retries or provider delays. This is an application setting, not a SendGrid API requirement; set it to the rate approved for the account and sending programme. A paid SendGrid plan's monthly volume allowance is separate. Simulations are queued promptly and then run as fast as the Horizon workers and database can process them; they make no external requests.
 
-Large imports also require adequate `DISPATCH_IMPORT_MAX_ROWS` and `DISPATCH_MAX_CAMPAIGN_RECIPIENTS` values. The defaults are 25,000 imported rows and 10,000 eligible campaign recipients. The upload is still subject to the 5 MB file limit. Raise these values only for the intended environment, then rebuild the Laravel config cache. The server migration must be applied before the queue progress and notification outbox are used.
+Large imports also require adequate `DISPATCH_IMPORT_MAX_ROWS` and `DISPATCH_MAX_CAMPAIGN_RECIPIENTS` values. The defaults are 25,000 imported rows and 65,000 eligible campaign recipients. The upload is still subject to the 5 MB file limit. Raise these values only for the intended environment, then rebuild the Laravel config cache. The server migration must be applied before the queue progress and notification outbox are used.

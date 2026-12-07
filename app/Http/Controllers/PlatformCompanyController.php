@@ -11,7 +11,9 @@ use App\Models\Organisation;
 use App\Models\SendingIdentity;
 use App\Models\User;
 use App\Services\MembershipService;
+use App\Services\SendGridWarmupGuard;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
@@ -44,7 +46,7 @@ class PlatformCompanyController extends Controller
     {
         Gate::authorize('platform');
 
-        return Inertia::render('platform-company', ['sendingIdentities' => SendingIdentity::where('organisation_id', $organisation->id)->get(), 'company' => $organisation, 'counts' => ['contacts' => Contact::where('organisation_id', $organisation->id)->count(), 'campaigns' => Campaign::where('organisation_id', $organisation->id)->count(), 'simulated_attempts' => DeliveryAttempt::where('organisation_id', $organisation->id)->count()], 'deliveryActivity' => DeliveryEvent::where('organisation_id', $organisation->id)->selectRaw('type, simulated, COUNT(*) as total')->groupBy('type', 'simulated')->get(), 'members' => $organisation->members()->get(['users.id', 'name', 'email', 'status'])->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'status' => $u->status, 'role' => $u->pivot->role]), 'invites' => DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']), 'audit' => AuditLog::where('organisation_id', $organisation->id)->latest('id')->limit(30)->get(), 'userOptions' => User::where('status', 'active')->orderBy('name')->get(['id', 'name', 'email'])]);
+        return Inertia::render('platform-company', ['sendingIdentities' => SendingIdentity::where('organisation_id', $organisation->id)->get(), 'company' => $organisation, 'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($organisation), 'counts' => ['contacts' => Contact::where('organisation_id', $organisation->id)->count(), 'campaigns' => Campaign::where('organisation_id', $organisation->id)->count(), 'simulated_attempts' => DeliveryAttempt::where('organisation_id', $organisation->id)->count()], 'deliveryActivity' => DeliveryEvent::where('organisation_id', $organisation->id)->selectRaw('type, simulated, COUNT(*) as total')->groupBy('type', 'simulated')->get(), 'members' => $organisation->members()->get(['users.id', 'name', 'email', 'status'])->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'status' => $u->status, 'role' => $u->pivot->role]), 'invites' => DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']), 'audit' => AuditLog::where('organisation_id', $organisation->id)->latest('id')->limit(30)->get(), 'userOptions' => User::where('status', 'active')->orderBy('name')->get(['id', 'name', 'email'])]);
     }
 
     public function update(Request $r, Organisation $organisation)
@@ -57,6 +59,51 @@ class PlatformCompanyController extends Controller
         });
 
         return back()->with('success', 'Company updated.');
+    }
+
+    public function updateSendGridWarmup(Request $request, Organisation $organisation)
+    {
+        Gate::authorize('platform');
+        $data = $request->validate([
+            'account_started_at' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'warmup_started_at' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'ip_type' => ['required', Rule::in(['shared', 'dedicated'])],
+            'native_ip_warmup_confirmed' => ['required', 'boolean'],
+            'paused' => ['required', 'boolean'],
+            'pause_reason' => ['nullable', 'string', 'max:500', 'required_if:paused,1'],
+        ]);
+
+        DB::transaction(function () use ($organisation, $data) {
+            $locked = Organisation::whereKey($organisation->id)->lockForUpdate()->firstOrFail();
+            $warmupDate = $data['warmup_started_at'] ?? null;
+            $warmupStartedAt = $warmupDate
+                ? ($locked->sendgrid_warmup_started_at?->toDateString() === $warmupDate
+                    ? $locked->sendgrid_warmup_started_at->copy()
+                    : Carbon::parse($warmupDate, 'UTC')->startOfDay())
+                : null;
+            if ($locked->sendgrid_warmup_paused_at && ! $data['paused'] && $warmupStartedAt) {
+                // Paused time does not count toward a later warm-up stage.
+                $warmupStartedAt->addSeconds((int) $locked->sendgrid_warmup_paused_at->diffInSeconds(now()));
+            }
+            $locked->forceFill([
+                'sendgrid_account_started_at' => $data['account_started_at'] ?? null,
+                'sendgrid_warmup_ip_type' => $data['ip_type'],
+                'sendgrid_native_warmup_confirmed_at' => $data['ip_type'] === 'dedicated' && $data['native_ip_warmup_confirmed'] ? now() : null,
+                'sendgrid_warmup_started_at' => $warmupStartedAt,
+                'sendgrid_warmup_paused_at' => $data['paused'] ? now() : null,
+                'sendgrid_warmup_pause_reason' => $data['paused'] ? trim($data['pause_reason']) : null,
+                'sendgrid_warmup_reviewed_at' => now(),
+            ])->save();
+            AuditLog::record('platform.sendgrid_warmup_updated', $locked->id, [
+                'account_started_at' => $data['account_started_at'] ?? null,
+                'ip_type' => $data['ip_type'],
+                'native_ip_warmup_confirmed' => (bool) $data['native_ip_warmup_confirmed'],
+                'warmup_started_at' => $data['warmup_started_at'] ?? null,
+                'paused' => (bool) $data['paused'],
+            ]);
+        });
+
+        return back()->with('success', 'SendGrid warm-up settings updated.');
     }
 
     public function member(Request $r, Organisation $organisation)

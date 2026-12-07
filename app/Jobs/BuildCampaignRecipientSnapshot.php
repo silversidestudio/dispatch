@@ -73,13 +73,31 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
                     ->orderBy('contacts.id')
                     ->get(['contacts.id', 'contacts.email', 'contacts.first_name', 'contacts.last_name']);
 
+            $eligibleBeforeSeriesExclusion = $eligibleContacts->count();
+            $previouslySubmittedIds = app(\App\Services\CampaignSeriesExclusion::class)
+                ->excludedContactIds($campaign, $eligibleContacts->pluck('id')->map(fn ($id) => (int) $id)->all());
+            if ($previouslySubmittedIds !== []) {
+                $eligibleContacts = $eligibleContacts->reject(fn ($contact) => in_array((int) $contact->id, $previouslySubmittedIds, true))->values();
+            }
+            $eligibleAfterSeriesExclusion = $eligibleContacts->count();
+            $singleWaveOnly = (bool) ($campaign->snapshot['single_wave_only'] ?? false);
+            $waveSize = $singleWaveOnly ? max(0, (int) ($campaign->snapshot['pacing']['batch_size'] ?? 0)) : 0;
+            $waveRemaining = $waveSize > 0 ? max(0, $waveSize - (int) $campaign->recipient_snapshot_eligible) : null;
+            if ($waveRemaining !== null) {
+                $eligibleContacts = $eligibleContacts->take($waveRemaining)->values();
+            }
+
             $timestamp = now();
             $eligibleEmails = $eligibleContacts->pluck('email')->map(fn ($email) => strtolower(trim($email)))->all();
             $snapshotSuppressed = $contacts->isEmpty() ? 0 : Suppression::where('organisation_id', $campaign->organisation_id)
                 ->whereIn('email', $contacts->pluck('email')->map(fn ($email) => strtolower(trim($email)))
                     ->reject(fn ($email) => in_array(strtolower(trim($email)), $eligibleEmails, true)))
                 ->count();
-            $recipientRows = $eligibleContacts->map(fn ($contact) => [
+            $pacingSize = in_array($campaign->snapshot['delivery_mode'] ?? 'simulation', ['sendgrid_live', 'smtp_live'], true)
+                ? (int) ($campaign->snapshot['pacing']['batch_size'] ?? 0)
+                : 0;
+            $baseEligibleOffset = (int) $campaign->recipient_snapshot_eligible;
+            $recipientRows = $eligibleContacts->values()->map(fn ($contact, $index) => [
                 'organisation_id' => $campaign->organisation_id,
                 'campaign_id' => $campaign->id,
                 'contact_id' => $contact->id,
@@ -91,6 +109,7 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
                 ], JSON_THROW_ON_ERROR),
                 'status' => 'pending',
                 'attempt_count' => 0,
+                'pacing_batch' => $pacingSize > 0 ? intdiv($baseEligibleOffset + $index, $pacingSize) + 1 : 1,
                 'created_at' => $timestamp,
                 'updated_at' => $timestamp,
             ])->all();
@@ -130,15 +149,21 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
 
             $campaign->recipient_snapshot_processed = (int) $campaign->recipient_snapshot_processed + $contacts->count();
             $campaign->recipient_snapshot_eligible = (int) $campaign->recipient_snapshot_eligible + $eligibleContacts->count();
+            $campaign->pacing_assignment_processed = (int) $campaign->pacing_assignment_processed + $eligibleContacts->count();
+            $campaign->pacing_assignment_cursor = (int) ($contacts->last()->id ?? $campaign->pacing_assignment_cursor);
+            $campaign->pacing_assignment_status = 'complete';
             $campaign->audience_count = (int) $campaign->audience_count + $contacts->count();
-            $campaign->excluded_count = (int) $campaign->excluded_count + ($contacts->count() - $eligibleContacts->count());
-            $overRecipientLimit = $campaign->recipient_snapshot_eligible > (int) config('dispatch.max_recipients');
-            $isComplete = $contacts->count() < $chunkSize || $overRecipientLimit;
+            $campaign->excluded_count = (int) $campaign->excluded_count + ($contacts->count() - $eligibleAfterSeriesExclusion);
+            $overRecipientLimit = $campaign->recipient_snapshot_eligible > app(\App\Services\CampaignRecipientLimit::class)->forCampaign($campaign);
+            $waveLimitReached = $waveSize > 0 && $campaign->recipient_snapshot_eligible >= $waveSize;
+            $isComplete = $contacts->count() < $chunkSize || $overRecipientLimit || $waveLimitReached;
             $campaign->snapshot = [
                 ...($campaign->snapshot ?? []),
                 'eligible_recipient_count' => $campaign->recipient_snapshot_eligible,
                 'suppressed_at_snapshot' => (int) ($campaign->snapshot['suppressed_at_snapshot'] ?? 0) + $snapshotSuppressed,
-                'other_ineligible_at_snapshot' => (int) ($campaign->snapshot['other_ineligible_at_snapshot'] ?? 0) + ($contacts->count() - $eligibleContacts->count() - $snapshotSuppressed),
+                'other_ineligible_at_snapshot' => (int) ($campaign->snapshot['other_ineligible_at_snapshot'] ?? 0) + ($contacts->count() - $eligibleBeforeSeriesExclusion - $snapshotSuppressed),
+                'series_excluded_at_snapshot' => (int) ($campaign->snapshot['series_excluded_at_snapshot'] ?? 0) + ($eligibleBeforeSeriesExclusion - $eligibleAfterSeriesExclusion),
+                'not_selected_for_later_wave_at_snapshot' => (int) ($campaign->snapshot['not_selected_for_later_wave_at_snapshot'] ?? 0) + ($eligibleAfterSeriesExclusion - $eligibleContacts->count()),
             ];
             $campaign->recipient_snapshot_status = $isComplete ? 'complete' : 'building';
             $campaign->recipient_snapshot_started_at = now();

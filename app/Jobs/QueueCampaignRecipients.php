@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 
@@ -49,10 +50,28 @@ class QueueCampaignRecipients implements ShouldQueue
                 return collect();
             }
 
+            $pacingSize = in_array($lockedCampaign->snapshot['delivery_mode'] ?? 'simulation', ['sendgrid_live', 'smtp_live'], true)
+                ? (int) ($lockedCampaign->snapshot['pacing']['batch_size'] ?? 0)
+                : 0;
+            if ($pacingSize > 0 && $lockedCampaign->pacing_next_batch_at) {
+                if ($lockedCampaign->pacing_next_batch_at->isFuture()) {
+                    return collect();
+                }
+                $lockedCampaign->update([
+                    'pacing_current_batch' => (int) $lockedCampaign->pacing_current_batch + 1,
+                    'pacing_next_batch_at' => null,
+                ]);
+                $lockedCampaign->refresh();
+            }
+
             $query = $lockedCampaign->recipients()
                 ->whereIn('status', ['pending', 'deferred'])
                 ->where(fn ($q) => $q->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', now()))
                 ->where(fn ($q) => $q->whereNull('queue_reserved_at')->orWhere('queue_reserved_at', '<=', $reservationExpiredBefore));
+
+            if ($pacingSize > 0) {
+                $query->where('pacing_batch', (int) $lockedCampaign->pacing_current_batch);
+            }
 
             if ($lockedCampaign->bi_list_id) {
                 $query->whereNotNull('bi_contact_id')
@@ -63,6 +82,25 @@ class QueueCampaignRecipients implements ShouldQueue
             $rows = $query->orderBy('id')->limit($batchSize)->lockForUpdate()->get(['id']);
             if ($rows->isNotEmpty()) {
                 $lockedCampaign->recipients()->whereIn('id', $rows->pluck('id'))->update(['queue_reserved_at' => now()]);
+            } elseif ($pacingSize > 0) {
+                $unfinished = $lockedCampaign->recipients()
+                    ->where('pacing_batch', (int) $lockedCampaign->pacing_current_batch)
+                    ->whereIn('status', ['pending', 'deferred', 'submitting', 'uncertain'])
+                    ->exists();
+                $hasNextBatch = $lockedCampaign->recipients()
+                    ->where('pacing_batch', '>', (int) $lockedCampaign->pacing_current_batch)
+                    ->exists();
+                if (! $unfinished && $hasNextBatch && ! $lockedCampaign->pacing_next_batch_at) {
+                    $lastSubmission = DB::table('delivery_attempts')
+                        ->join('campaign_recipients', 'campaign_recipients.id', '=', 'delivery_attempts.campaign_recipient_id')
+                        ->where('campaign_recipients.campaign_id', $lockedCampaign->id)
+                        ->where('campaign_recipients.pacing_batch', (int) $lockedCampaign->pacing_current_batch)
+                        ->whereNotNull('delivery_attempts.finished_at')
+                        ->max('delivery_attempts.finished_at');
+                    $intervalHours = max(1, min(168, (int) ($lockedCampaign->snapshot['pacing']['interval_hours'] ?? config('dispatch.campaign_queue.pacing_interval_hours', 7))));
+                    $nextBatchAt = $lastSubmission ? Carbon::parse($lastSubmission)->addHours($intervalHours) : now()->addHours($intervalHours);
+                    $lockedCampaign->update(['pacing_next_batch_at' => $nextBatchAt]);
+                }
             }
 
             return $rows->pluck('id');

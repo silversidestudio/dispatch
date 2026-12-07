@@ -24,6 +24,7 @@ use App\Services\EligibilityService;
 use App\Services\EmailContentService;
 use App\Services\EmailStarterTemplates;
 use App\Services\SmtpDeliveryAccess;
+use App\Services\SendGridWarmupGuard;
 use App\Services\UnsubscribeService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -110,7 +111,11 @@ class CampaignController extends Controller
 
     private function form(Organisation $o, ?Campaign $c)
     {
-        return Inertia::render('campaign-editor', ['company' => $o, 'campaign' => $c, 'defaultEmail' => app(EmailStarterTemplates::class)->basic($o->email_branding ?? []), 'identities' => SendingIdentity::where('organisation_id', $o->id)->whereNull('archived_at')->get(), 'lists' => MailingList::where('organisation_id', $o->id)->whereNull('archived_at')->get(['id', 'name', 'is_test']), 'segments' => Segment::where('organisation_id', $o->id)->get(['id', 'name']), 'templates' => EmailTemplate::where('organisation_id', $o->id)->get(), 'canManage' => Gate::allows('manageCampaigns', $o), 'canUseSimulation' => (bool) auth()->user()->is_platform_admin, 'canUseSmtp' => app(SmtpDeliveryAccess::class)->allows($o->id)]);
+        $priorWaveCount = $c?->campaign_series_id
+            ? Campaign::where('organisation_id', $o->id)->where('campaign_series_id', $c->campaign_series_id)->whereKeyNot($c->id)->whereNotNull('snapshot')->count()
+            : 0;
+
+        return Inertia::render('campaign-editor', ['company' => $o, 'campaign' => $c, 'priorWaveCount' => $priorWaveCount, 'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($o), 'pacingIntervalHours' => (int) config('dispatch.campaign_queue.pacing_interval_hours', 7), 'defaultEmail' => app(EmailStarterTemplates::class)->basic($o->email_branding ?? []), 'identities' => SendingIdentity::where('organisation_id', $o->id)->whereNull('archived_at')->get(), 'lists' => MailingList::where('organisation_id', $o->id)->whereNull('archived_at')->get(['id', 'name', 'is_test']), 'segments' => Segment::where('organisation_id', $o->id)->get(['id', 'name']), 'templates' => EmailTemplate::where('organisation_id', $o->id)->get(), 'canManage' => Gate::allows('manageCampaigns', $o), 'canUseSimulation' => (bool) auth()->user()->is_platform_admin, 'canUseSmtp' => app(SmtpDeliveryAccess::class)->allows($o->id)]);
     }
 
     public function edit(Organisation $organisation, Campaign $campaign)
@@ -129,7 +134,7 @@ class CampaignController extends Controller
         if ($campaign) {
             $this->scope($organisation, $campaign, 'manageCampaigns');
             abort_if($campaign->archived_at, 422, 'Restore this campaign before editing it.');
-        }$d = $r->validate(['delivery_mode' => 'sometimes|in:simulation,sendgrid_sandbox,sendgrid_live,smtp_live', 'open_tracking' => 'sometimes|boolean', 'click_tracking' => 'sometimes|boolean', 'name' => 'required|string|max:120', 'subject' => 'required|string|max:255', 'preview_text' => 'nullable|string|max:255', 'sending_identity_id' => ['required', 'integer', Rule::exists('sending_identities', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')], 'reply_to' => 'nullable|email:rfc|max:254', 'audience_type' => 'required|in:list,segment', 'audience_id' => 'required|integer', 'html' => 'required|string|max:200000', 'text_body' => 'required|string|max:100000']);
+        }$d = $r->validate(['delivery_mode' => 'sometimes|in:simulation,sendgrid_sandbox,sendgrid_live,smtp_live', 'open_tracking' => 'sometimes|boolean', 'click_tracking' => 'sometimes|boolean', 'single_wave_only' => 'sometimes|boolean', 'pacing_batch_size' => ['nullable', Rule::in(Campaign::PACING_BATCH_SIZES)], 'name' => 'required|string|max:120', 'subject' => 'required|string|max:255', 'preview_text' => 'nullable|string|max:255', 'sending_identity_id' => ['required', 'integer', Rule::exists('sending_identities', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')], 'reply_to' => 'nullable|email:rfc|max:254', 'audience_type' => 'required|in:list,segment', 'audience_id' => 'required|integer', 'html' => 'required|string|max:200000', 'text_body' => 'required|string|max:100000']);
         $smtpAllowed = app(SmtpDeliveryAccess::class)->allows($organisation->id);
         if (($d['delivery_mode'] ?? null) === 'smtp_live' && ! $smtpAllowed) {
             throw ValidationException::withMessages(['delivery_mode' => 'Campaign SMTP is not enabled for this workspace.']);
@@ -140,8 +145,27 @@ class CampaignController extends Controller
             }
             $d['delivery_mode'] ??= 'sendgrid_live';
         }
-        $d += ['delivery_mode' => 'sendgrid_live', 'open_tracking' => false, 'click_tracking' => false];
+        $d += ['delivery_mode' => 'sendgrid_live', 'open_tracking' => false, 'click_tracking' => false, 'single_wave_only' => false];
+        if ($d['delivery_mode'] === 'sendgrid_live' && empty($d['pacing_batch_size'])) {
+            throw ValidationException::withMessages(['pacing_batch_size' => 'Choose a SendGrid batch size before preparing this campaign.']);
+        }
+        if (($d['single_wave_only'] ?? false) && in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live'], true) && empty($d['pacing_batch_size'])) {
+            throw ValidationException::withMessages(['pacing_batch_size' => 'Choose the group size before limiting this campaign to one group.']);
+        }
+        if (($d['single_wave_only'] ?? false) && ! in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live'], true)) {
+            throw ValidationException::withMessages(['single_wave_only' => 'Single-group sending is available for live delivery only.']);
+        }
         app(AudienceService::class)->query($organisation->id, $d['audience_type'], $d['audience_id']);
+        if ($d['delivery_mode'] === 'sendgrid_live') {
+            $warmup = app(SendGridWarmupGuard::class);
+            if ($warmup->configurationError($organisation)) {
+                throw ValidationException::withMessages(['pacing_batch_size' => 'SendGrid warm-up is not configured for this workspace. Ask the platform administrator to check the account type and warm-up status.']);
+            }
+            if (! in_array((int) $d['pacing_batch_size'], $warmup->allowedBatchSizes($organisation), true)) {
+                throw ValidationException::withMessages(['pacing_batch_size' => 'Choose a batch size within the current automatic SendGrid warm-up stage.']);
+            }
+        }
+        $d['pacing_batch_size'] = in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live'], true) && ! empty($d['pacing_batch_size']) ? (int) $d['pacing_batch_size'] : null;
         $d['html'] = app(EmailContentService::class)->clean($d['html']);
         $c = DB::transaction(function () use ($campaign, $organisation, $d, $r) {
             if ($campaign) {
@@ -150,7 +174,7 @@ class CampaignController extends Controller
                 abort_if($c->snapshot, 422);
                 $c->update($d);
             } else {
-                $c = Campaign::create(['organisation_id' => $organisation->id, 'created_by' => $r->user()->id, 'status' => 'draft', ...$d]);
+                $c = Campaign::create(['organisation_id' => $organisation->id, 'created_by' => $r->user()->id, 'campaign_series_id' => (string) Str::uuid(), 'status' => 'draft', ...$d]);
             }AuditLog::record('campaign.saved', $organisation->id, ['campaign_id' => $c->id]);
 
             return $c;
@@ -186,6 +210,8 @@ class CampaignController extends Controller
         return Inertia::render('campaign-detail', [
             'company' => $organisation,
             'campaign' => $campaign,
+            'pacingIntervalHours' => (int) ($campaign->snapshot['pacing']['interval_hours'] ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)),
+            'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($organisation),
             'preflight' => app(CampaignService::class)->preflight($campaign),
             'stats' => $stats,
             'lastSendGridFeedbackAt' => ($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live'
@@ -268,6 +294,7 @@ class CampaignController extends Controller
             'failed' => (int) ($recipientStates['failed'] ?? 0),
             'uncertain' => (int) ($recipientStates['uncertain'] ?? 0),
             'suppressed_before_submission' => (int) ($recipientStates['suppressed'] ?? 0),
+            'previously_sent_in_series' => (int) ($c->snapshot['series_excluded_at_snapshot'] ?? 0),
             'submitting' => (int) ($recipientStates['submitting'] ?? 0),
             'retries' => (int) ($attemptStats->retries ?? 0),
             'pending_or_deferred' => $waitingRecipients,
@@ -338,7 +365,7 @@ class CampaignController extends Controller
             $list = MailingList::create(['organisation_id' => $organisation->id, 'name' => 'Test audience '.Str::uuid(), 'description' => 'Explicit single-recipient test audience; membership does not establish eligibility.', 'is_test' => true]);
             $list->contacts()->attach($contact->id);
             $copy = $campaign->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at']);
-            $copy->fill(['name' => mb_substr('TEST — '.$campaign->name, 0, 120), 'status' => 'draft', 'audience_type' => 'list', 'audience_id' => $list->id, 'audience_count' => 0, 'excluded_count' => 0, 'delivery_mode' => $d['mode'], 'open_tracking' => false, 'click_tracking' => false, 'created_by' => auth()->id()]);
+            $copy->fill(['name' => mb_substr('TEST — '.$campaign->name, 0, 120), 'status' => 'draft', 'audience_type' => 'list', 'audience_id' => $list->id, 'audience_count' => 0, 'excluded_count' => 0, 'delivery_mode' => $d['mode'], 'single_wave_only' => false, 'campaign_series_id' => (string) Str::uuid(), 'open_tracking' => false, 'click_tracking' => false, 'created_by' => auth()->id()]);
             $copy->save();
             AuditLog::record('campaign.test_prepared', $organisation->id, ['campaign_id' => $copy->id, 'source_campaign_id' => $campaign->id, 'contact_id' => $contact->id, 'mode' => $d['mode']]);
 
@@ -351,16 +378,54 @@ class CampaignController extends Controller
     public function duplicate(Organisation $organisation, Campaign $campaign)
     {
         $this->scope($organisation, $campaign, 'manageCampaigns');
-        $copy = $campaign->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at']);
-        $copy->status = 'draft';
-        $copy->name .= ' (copy)';
-        $copy->audience_count = 0;
-        $copy->excluded_count = 0;
-        $copy->created_by = auth()->id();
-        $copy->save();
-        AuditLog::record('campaign.duplicated', $organisation->id, ['campaign_id' => $copy->id]);
+        $copy = DB::transaction(function () use ($campaign, $organisation) {
+            $source = Campaign::whereKey($campaign->id)->lockForUpdate()->firstOrFail();
+            $seriesId = $source->campaign_series_id ?: (string) Str::uuid();
+            if (! $source->campaign_series_id) {
+                $source->update(['campaign_series_id' => $seriesId]);
+            }
+            $copy = $source->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at']);
+            $copy->fill(['campaign_series_id' => $seriesId, 'status' => 'draft', 'name' => mb_substr($source->name.' (copy)', 0, 120), 'audience_count' => 0, 'excluded_count' => 0, 'created_by' => auth()->id(), 'pacing_current_batch' => 1, 'pacing_next_batch_at' => null, 'recipient_snapshot_status' => 'complete', 'recipient_snapshot_cursor' => null, 'recipient_snapshot_max_contact_id' => null, 'recipient_snapshot_started_at' => null, 'recipient_snapshot_finished_at' => null, 'recipient_snapshot_processed' => 0, 'recipient_snapshot_eligible' => 0, 'recipient_snapshot_error' => null, 'pacing_assignment_status' => 'complete', 'pacing_assignment_cursor' => 0, 'pacing_assignment_processed' => 0]);
+            $copy->save();
+            AuditLog::record('campaign.duplicated', $organisation->id, ['campaign_id' => $copy->id, 'source_campaign_id' => $source->id]);
+
+            return $copy;
+        });
 
         return redirect("/organisations/$organisation->id/campaigns/$copy->id/edit");
+    }
+
+    public function sendToRemaining(Organisation $organisation, Campaign $campaign)
+    {
+        $this->scope($organisation, $campaign, 'manageCampaigns');
+        abort_unless(in_array($campaign->status, ['completed', 'cancelled', 'failed'], true), 422, 'Finish or cancel the current campaign wave before preparing another one.');
+        abort_unless(in_array($campaign->snapshot['delivery_mode'] ?? null, ['sendgrid_live', 'smtp_live'], true), 422, 'Follow-up waves are available for live campaigns only.');
+        abort_unless(in_array($campaign->status, ['cancelled', 'failed'], true) || (bool) ($campaign->snapshot['single_wave_only'] ?? false), 422, 'This campaign already covered its full audience.');
+        abort_unless(($campaign->snapshot['audience']['type'] ?? null) !== 'bi_list', 422, 'Follow-up waves for this audience type are not available yet.');
+
+        $copy = DB::transaction(function () use ($campaign, $organisation) {
+            $source = Campaign::whereKey($campaign->id)->lockForUpdate()->firstOrFail();
+            $seriesId = $source->campaign_series_id ?: (string) Str::uuid();
+            $anotherActiveWave = Campaign::where('organisation_id', $organisation->id)
+                ->where('campaign_series_id', $seriesId)
+                ->whereKeyNot($source->id)
+                ->whereIn('status', ['scheduled', 'processing', 'paused'])
+                ->exists();
+            abort_if($anotherActiveWave, 422, 'Another wave in this series is still active. Finish or cancel it before starting the next wave.');
+            if (! $source->campaign_series_id) {
+                $source->update(['campaign_series_id' => $seriesId]);
+            }
+
+            $copy = $source->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at']);
+            $copy->fill(['campaign_series_id' => $seriesId, 'status' => 'draft', 'name' => mb_substr($source->name.' (next group)', 0, 120), 'audience_count' => 0, 'excluded_count' => 0, 'created_by' => auth()->id(), 'pacing_current_batch' => 1, 'pacing_next_batch_at' => null, 'recipient_snapshot_status' => 'complete', 'recipient_snapshot_cursor' => null, 'recipient_snapshot_max_contact_id' => null, 'recipient_snapshot_started_at' => null, 'recipient_snapshot_finished_at' => null, 'recipient_snapshot_processed' => 0, 'recipient_snapshot_eligible' => 0, 'recipient_snapshot_error' => null, 'pacing_assignment_status' => 'complete', 'pacing_assignment_cursor' => 0, 'pacing_assignment_processed' => 0]);
+            $copy->save();
+            AuditLog::record('campaign.next_group_prepared', $organisation->id, ['campaign_id' => $copy->id, 'source_campaign_id' => $source->id]);
+
+            return $copy;
+        });
+
+        return redirect("/organisations/$organisation->id/campaigns/$copy->id/edit")
+            ->with('success', 'A follow-up draft is ready. Earlier live recipients in this series will be skipped automatically.');
     }
 
     public function preview(Organisation $organisation, Campaign $campaign)
@@ -376,9 +441,21 @@ class CampaignController extends Controller
     public function audience(Request $r, Organisation $organisation)
     {
         Gate::authorize('view', $organisation);
-        $d = $r->validate(['type' => 'required|in:list,segment', 'id' => 'required|integer']);
+        $d = $r->validate(['type' => 'required|in:list,segment', 'id' => 'required|integer', 'campaign_id' => 'nullable|integer']);
+        $total = app(AudienceService::class)->query($organisation->id, $d['type'], $d['id'])->count();
+        $eligibleQuery = app(AudienceService::class)->query($organisation->id, $d['type'], $d['id'], true);
+        $eligible = (clone $eligibleQuery)->count();
+        $previouslySent = 0;
 
-        return response()->json(['total' => app(AudienceService::class)->query($organisation->id, $d['type'], $d['id'])->count(), 'eligible' => app(AudienceService::class)->query($organisation->id, $d['type'], $d['id'], true)->count()]);
+        if (! empty($d['campaign_id'])) {
+            $campaign = Campaign::where('organisation_id', $organisation->id)->where('status', 'draft')->findOrFail($d['campaign_id']);
+            $remainingQuery = app(\App\Services\CampaignSeriesExclusion::class)->apply(clone $eligibleQuery, $campaign);
+            $eligibleAfterExclusion = $remainingQuery->count();
+            $previouslySent = max(0, $eligible - $eligibleAfterExclusion);
+            $eligible = $eligibleAfterExclusion;
+        }
+
+        return response()->json(['total' => $total, 'eligible' => $eligible, 'previously_sent' => $previouslySent]);
     }
 
     public function unsubscribe(Organisation $organisation, Campaign $campaign, CampaignRecipient $recipient)

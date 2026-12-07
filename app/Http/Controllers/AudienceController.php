@@ -10,6 +10,7 @@ use App\Models\MailingList;
 use App\Models\Organisation;
 use App\Models\Segment;
 use App\Services\AudienceService;
+use App\Services\CsvExportService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -159,7 +160,10 @@ class AudienceController extends Controller
         abort_if($contactsView === 'select' && ! $canManage, 403);
 
         $contactsQuery = Contact::where('organisation_id', $organisation->id)
-            ->where('email', 'like', "%$search%")
+            ->where(fn ($q) => $q->where('email', 'like', "%$search%")
+                ->orWhere('first_name', 'like', "%$search%")
+                ->orWhere('last_name', 'like', "%$search%")
+                ->orWhere('company_name', 'like', "%$search%"))
             ->withExists(['lists as member' => fn ($q) => $q->where('mailing_lists.id', $list->id)]);
 
         if ($contactsView === 'members') {
@@ -179,7 +183,51 @@ class AudienceController extends Controller
                 ->limit(1), 'list_subscription_eligible')
             ->orderBy('email')->paginate(25)->withQueryString();
 
-        return Inertia::render('list-detail', ['company' => $organisation, 'list' => [...$list->toArray(), 'subscription_url' => $organisation->public_subscriptions_enabled && $list->subscription_page_enabled && $list->subscription_token && ! $list->archived_at ? route('subscriptions.show', $list->subscription_token) : null], 'publicSubscriptionsEnabled' => (bool) $organisation->public_subscriptions_enabled, 'contacts' => $contacts, 'contactsView' => $contactsView, 'allContactCount' => Contact::where('organisation_id', $organisation->id)->count(), 'listContactCount' => $list->contacts()->count(), 'eligible' => $list->archived_at ? 0 : app(AudienceService::class)->query($organisation->id, 'list', $list->id, true)->count(), 'canManage' => $canManage, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->list_id', $list->id)->latest('id')->limit(20)->get()]);
+        return Inertia::render('list-detail', ['company' => $organisation, 'list' => [...$list->toArray(), 'subscription_url' => $organisation->public_subscriptions_enabled && $list->subscription_page_enabled && $list->subscription_token && ! $list->archived_at ? route('subscriptions.show', $list->subscription_token) : null], 'publicSubscriptionsEnabled' => (bool) $organisation->public_subscriptions_enabled, 'contacts' => $contacts, 'contactsView' => $contactsView, 'searchValue' => $search, 'allContactCount' => Contact::where('organisation_id', $organisation->id)->count(), 'listContactCount' => $list->contacts()->count(), 'eligible' => $list->archived_at ? 0 : app(AudienceService::class)->query($organisation->id, 'list', $list->id, true)->count(), 'canManage' => $canManage, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->list_id', $list->id)->latest('id')->limit(20)->get()]);
+    }
+
+    public function export(Request $r, Organisation $organisation, MailingList $list)
+    {
+        Gate::authorize('manageCampaigns', $organisation);
+        abort_unless($list->organisation_id === $organisation->id, 404);
+        $data = $r->validate([
+            'search' => 'nullable|string|max:120',
+            'ids' => 'sometimes|array|min:1|max:500',
+            'ids.*' => 'integer',
+            'all_matching' => 'sometimes|boolean',
+            'contacts_view' => 'nullable|in:members',
+        ]);
+        $allMatching = (bool) ($data['all_matching'] ?? false);
+        abort_unless($allMatching || ! empty($data['ids']), 422, 'Choose contacts to export, or select all matching contacts.');
+        $query = Contact::where('contacts.organisation_id', $organisation->id)
+            ->whereHas('lists', fn ($q) => $q->where('mailing_lists.id', $list->id))
+            ->with('lists:id,name');
+        if ($search = $data['search'] ?? '') {
+            $query->where(fn ($q) => $q->where('contacts.email', 'like', "%$search%")
+                ->orWhere('contacts.first_name', 'like', "%$search%")
+                ->orWhere('contacts.last_name', 'like', "%$search%")
+                ->orWhere('contacts.company_name', 'like', "%$search%"));
+        }
+        if (! $allMatching) {
+            $query->whereIn('contacts.id', $data['ids']);
+            abort_unless($query->count() === count(array_unique($data['ids'])), 404);
+        }
+        $query->orderBy('contacts.id');
+
+        return response()->streamDownload(function () use ($query, $list) {
+            $out = fopen('php://output', 'w');
+            $csv = app(CsvExportService::class);
+            fputcsv($out, ['Email', 'First name', 'Last name', 'Company', 'Telephone', 'Eligibility', 'Source', 'Mailing list']);
+            $query->chunkById(500, function ($contacts) use ($out, $csv, $list) {
+                foreach ($contacts as $contact) {
+                    fputcsv($out, array_map($csv->cell(...), [
+                        $contact->email, $contact->first_name, $contact->last_name, $contact->company_name,
+                        $contact->telephone, $contact->eligibility, $contact->source, $list->name,
+                    ]));
+                }
+            }, 'contacts.id', 'id');
+            fclose($out);
+        }, 'mailing-list-'.Str::slug($list->name).'-'.now()->format('Y-m-d').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
     public function membership(Request $r, Organisation $organisation, MailingList $list)
@@ -187,14 +235,40 @@ class AudienceController extends Controller
         Gate::authorize('manageCampaigns', $organisation);
         abort_unless($list->organisation_id === $organisation->id, 404);
         abort_if($list->archived_at, 422, 'Restore this list before changing its members.');
-        $d = $r->validate(['ids' => 'required|array|min:1|max:200', 'ids.*' => 'integer', 'action' => 'required|in:add,remove']);
-        abort_unless(Contact::where('organisation_id', $organisation->id)->whereIn('id', $d['ids'])->count() === count(array_unique($d['ids'])), 404);
-        DB::transaction(function () use ($list, $d, $organisation) {
+        $d = $r->validate([
+            'ids' => 'sometimes|array|min:1|max:500', 'ids.*' => 'integer',
+            'all_matching' => 'sometimes|boolean', 'search' => 'nullable|string|max:120',
+            'action' => 'required|in:add,remove',
+        ]);
+        $allMatching = (bool) ($d['all_matching'] ?? false);
+        abort_unless($allMatching || ! empty($d['ids']), 422, 'Select contacts to update.');
+        abort_if($allMatching && $d['action'] !== 'remove', 422, 'Select specific contacts before adding members.');
+        if (! $allMatching) {
+            abort_unless(Contact::where('organisation_id', $organisation->id)->whereIn('id', $d['ids'])->count() === count(array_unique($d['ids'])), 404);
+        }
+        DB::transaction(function () use ($list, $d, $organisation, $allMatching) {
+            if ($allMatching) {
+                $matching = Contact::where('organisation_id', $organisation->id)
+                    ->whereHas('lists', fn ($q) => $q->where('mailing_lists.id', $list->id));
+                if ($search = $d['search'] ?? '') {
+                    $matching->where(fn ($q) => $q->where('email', 'like', "%$search%")
+                        ->orWhere('first_name', 'like', "%$search%")
+                        ->orWhere('last_name', 'like', "%$search%")
+                        ->orWhere('company_name', 'like', "%$search%"));
+                }
+                $idsQuery = (clone $matching)->select('contacts.id');
+                $count = $matching->count();
+                DB::table('contact_mailing_list')->where('mailing_list_id', $list->id)->whereIn('contact_id', $idsQuery)->delete();
+                AuditLog::record('list.membership_bulk_removed', $organisation->id, ['list_id' => $list->id, 'contact_count' => $count, 'search' => $search ?: null]);
+
+                return;
+            }
             if ($d['action'] === 'add') {
                 $list->contacts()->syncWithoutDetaching($d['ids']);
             } else {
                 $list->contacts()->detach($d['ids']);
-            }foreach ($d['ids'] as $id) {
+            }
+            foreach ($d['ids'] as $id) {
                 AuditLog::record('list.membership_'.$d['action'], $organisation->id, ['list_id' => $list->id, 'contact_id' => $id]);
             }
         });

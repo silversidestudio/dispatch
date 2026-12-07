@@ -2,6 +2,7 @@
 
 use App\Jobs\ProcessContactImport;
 use App\Jobs\ProcessSuppressionImport;
+use App\Models\AuditLog;
 use App\Models\Contact;
 use App\Models\ContactImport;
 use App\Models\EligibilityRecord;
@@ -48,6 +49,93 @@ it('keeps stored contacts ineligible until documented evidence and enforces pers
     expect($s->eligible($c))->toBeFalse();
     $this->post("/organisations/$o->id/contacts/$c->id/eligibility", ['basis' => 'consent', 'method' => 'Signup', 'evidence' => 'Attempt to overwrite suppression', 'recorded_at' => now()->subMinute()->toISOString()])->assertSessionHasErrors('basis');
 });
+it('searches all contacts and streams formula-safe selected or filtered CSV exports', function () {
+    $user = User::factory()->create();
+    $organisation = workspaceFor($user);
+    $matching = contactFor($organisation, 'search@example.test');
+    $matching->update(['first_name' => 'Ada', 'source' => '=IMPORT']);
+    contactFor($organisation, 'other@example.test');
+    $this->actingAs($user)
+        ->get("/organisations/$organisation->id/contacts?search=Ada")
+        ->assertInertia(fn ($page) => $page->component('contacts')->where('contacts.total', 1)->where('contacts.data.0.email', 'search@example.test'));
+
+    $response = $this->get("/organisations/$organisation->id/contacts/export?all_matching=1&search=Ada")->assertOk();
+    expect($response->streamedContent())->toContain('search@example.test', "'=IMPORT")
+        ->and($response->streamedContent())->not->toContain('other@example.test');
+});
+it('allows a new recorded consent after unsubscribe for one list and preserves unsubscribe history', function () {
+    $user = User::factory()->create();
+    $organisation = workspaceFor($user);
+    $contact = contactFor($organisation, 'returning@example.test');
+    $listA = MailingList::create(['organisation_id' => $organisation->id, 'name' => 'Requested list']);
+    $listB = MailingList::create(['organisation_id' => $organisation->id, 'name' => 'Other list']);
+    app(EligibilityService::class)->suppress($contact, 'unsubscribed', 'Previous unsubscribe');
+
+    $this->actingAs($user)->post("/organisations/$organisation->id/contacts/$contact->id/resubscribe", [
+        'mailing_list_id' => $listA->id,
+        'evidence' => 'Contact requested to receive this list again on 4 December.',
+        'method' => 'Email request received',
+        'confirmed' => true,
+    ])->assertRedirect();
+
+    expect(app(EligibilityService::class)->eligibleForAudience($contact->fresh(), 'list', $listA->id))->toBeTrue()
+        ->and(app(EligibilityService::class)->eligibleForAudience($contact->fresh(), 'list', $listB->id))->toBeFalse()
+        ->and(app(EligibilityService::class)->eligible($contact->fresh()))->toBeFalse()
+        ->and(Suppression::where('organisation_id', $organisation->id)->where('email', $contact->email)->exists())->toBeFalse()
+        ->and(AuditLog::where('action', 'contact.resubscribed_to_list')->where('organisation_id', $organisation->id)->whereJsonContains('metadata->previous_reason', 'unsubscribed')->exists())->toBeTrue()
+        ->and(EligibilityRecord::where('contact_id', $contact->id)->where('mailing_list_id', $listA->id)->where('basis', 'consent')->exists())->toBeTrue();
+});
+it('does not allow resubscribe to reverse a hard bounce or complaint', function () {
+    $user = User::factory()->create();
+    $organisation = workspaceFor($user);
+    $contact = contactFor($organisation, 'blocked@example.test');
+    $list = MailingList::create(['organisation_id' => $organisation->id, 'name' => 'Newsletter']);
+    app(EligibilityService::class)->suppress($contact, 'hard_bounce', 'Permanent bounce');
+
+    $this->actingAs($user)->post("/organisations/$organisation->id/contacts/$contact->id/resubscribe", [
+        'mailing_list_id' => $list->id,
+        'evidence' => 'Contact requested to receive this list again on 4 December.',
+        'method' => 'Email request received',
+        'confirmed' => true,
+    ])->assertSessionHasErrors('mailing_list_id');
+
+    expect(app(EligibilityService::class)->eligibleForAudience($contact, 'list', $list->id))->toBeFalse()
+        ->and(EligibilityRecord::where('contact_id', $contact->id)->exists())->toBeFalse();
+});
+it('searches suppression records globally and exports filtered addresses safely', function () {
+    $user = User::factory()->create();
+    $organisation = workspaceFor($user);
+    $contact = contactFor($organisation, 'unsubscribed@example.test');
+    app(EligibilityService::class)->suppress($contact, 'unsubscribed', '=external note');
+
+    $this->actingAs($user)
+        ->get("/organisations/$organisation->id/suppressions?search=unsubscribed%40example.test")
+        ->assertInertia(fn ($page) => $page->component('suppressions')->where('suppressions.total', 1)->where('suppressions.data.0.email', 'unsubscribed@example.test'));
+    $response = $this->get("/organisations/$organisation->id/suppressions/export?search=unsubscribed%40example.test")->assertOk();
+    expect($response->streamedContent())->toContain("'=external note");
+});
+it('searches, exports and removes members from a mailing list without deleting contact records', function () {
+    $user = User::factory()->create();
+    $organisation = workspaceFor($user);
+    $list = MailingList::create(['organisation_id' => $organisation->id, 'name' => 'Schools']);
+    $first = contactFor($organisation, 'first-school@example.test');
+    $second = contactFor($organisation, 'second-school@example.test');
+    $other = contactFor($organisation, 'other@example.test');
+    $first->update(['first_name' => 'School One']);
+    $second->update(['first_name' => 'School Two']);
+    $list->contacts()->attach([$first->id, $second->id, $other->id]);
+
+    $base = "/organisations/$organisation->id/lists/$list->id";
+    $this->actingAs($user)->get($base.'?contacts_view=members&search=School')
+        ->assertInertia(fn ($page) => $page->component('list-detail')->where('contacts.total', 2));
+    $export = $this->get($base.'/export?all_matching=1&search=School')->assertOk()->streamedContent();
+    expect($export)->toContain('first-school@example.test', 'second-school@example.test')->not->toContain('other@example.test');
+
+    $this->post($base.'/members', ['all_matching' => true, 'search' => 'School', 'action' => 'remove'])->assertRedirect();
+    expect($list->contacts()->count())->toBe(1)
+        ->and(Contact::where('organisation_id', $organisation->id)->count())->toBe(3)
+        ->and($list->contacts()->whereKey($other->id)->exists())->toBeTrue();
+});
 it('isolates contact views writes lists imports and segments from other tenants and viewers', function () {
     $u = User::factory()->create();
     $v = User::factory()->create();
@@ -60,6 +148,7 @@ it('isolates contact views writes lists imports and segments from other tenants 
     $this->post("/organisations/$a->id/lists/$l->id/members", ['ids' => [$c->id], 'action' => 'add'])->assertNotFound();
     $a->members()->attach($v->id, ['role' => 'viewer']);
     $this->actingAs($v)->post("/organisations/$a->id/contacts", ['email' => 'new@example.test'])->assertForbidden();
+    $this->get("/organisations/$a->id/contacts/export?all_matching=1")->assertForbidden();
 });
 it('evaluates structured segments within a tenant and list membership does not restore suppression', function () {
     $u = User::factory()->create();

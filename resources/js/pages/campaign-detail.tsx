@@ -18,6 +18,8 @@ type ProgressRow = { label: string; value: number; detail?: string };
 export default function Detail({
     company,
     campaign,
+    pacingIntervalHours,
+    sendGridWarmup,
     preflight,
     stats,
     lastSendGridFeedbackAt,
@@ -36,6 +38,14 @@ export default function Detail({
 }: {
     company: Company;
     campaign: Campaign;
+    pacingIntervalHours: number;
+    sendGridWarmup: {
+        configured: boolean;
+        maximum_batch_size: number | null;
+        daily_limit: number | null;
+        daily_used: number;
+        daily_remaining: number;
+    };
     preflight: {
         sender: string;
         pilot?: { enabled: boolean; recipient_allowlist_enabled: boolean; daily_limit: number };
@@ -99,6 +109,7 @@ export default function Detail({
             ]
           : [
                 { label: 'Eligible recipients in snapshot', value: eligibleCount },
+                { label: 'Skipped · already included in an earlier wave', value: Number(stats.previously_sent_in_series ?? 0) },
                 { label: 'Recipient jobs handed to Horizon', value: Number(stats.handed_to_horizon ?? 0), detail: 'Cumulative unique recipients' },
                 { label: 'Queued or retrying now', value: Number(stats.queued_for_horizon ?? 0) },
                 { label: 'Waiting for the next queue batch or retry', value: Number(stats.not_yet_queued ?? 0) },
@@ -206,6 +217,14 @@ export default function Detail({
                                 Resume
                             </Button>
                         )}
+                        {['completed', 'cancelled', 'failed'].includes(campaign.status) &&
+                            ['sendgrid_live', 'smtp_live'].includes(String(campaign.snapshot?.delivery_mode ?? '')) &&
+                            (campaign.status !== 'completed' || campaign.snapshot?.single_wave_only === true) &&
+                            (campaign.snapshot?.audience as { type?: string } | undefined)?.type !== 'bi_list' && (
+                                <Button onClick={() => router.post(base + '/send-to-remaining')}>
+                                    Send to remaining people
+                                </Button>
+                            )}
                         <Button variant="outline" onClick={() => router.post(base + '/duplicate')}>
                             Duplicate
                         </Button>
@@ -272,6 +291,24 @@ export default function Detail({
                             <p className="text-sm">This campaign is set to send {new Date(campaign.scheduled_at).toLocaleString()}.</p>
                         )}
                     </div>
+                </div>
+            )}
+            {!!campaign.pacing_batch_size && ['sendgrid_live', 'smtp_live'].includes(mode) && (
+                <div className="mb-5 rounded-xl border border-primary/25 bg-primary/5 p-4 text-sm" role="status">
+                    <p className="font-semibold">Batched live sending</p>
+                    <p className="text-muted-foreground mt-1">
+                        Up to {Number(campaign.pacing_batch_size).toLocaleString()} recipients per batch, with a {pacingIntervalHours}-hour gap after each batch has finished submitting.
+                        {campaign.pacing_assignment_status === 'building'
+                            ? ' Preparing the batch schedule before sending starts.'
+                            : campaign.pacing_next_batch_at
+                              ? ` Next batch is scheduled for ${new Date(campaign.pacing_next_batch_at).toLocaleString()}.`
+                              : ` Current batch: ${Number(campaign.pacing_current_batch ?? 1).toLocaleString()} of ${Math.max(1, Math.ceil(eligibleCount / Number(campaign.pacing_batch_size))).toLocaleString()}.`}
+                    </p>
+                    {mode === 'sendgrid_live' && sendGridWarmup.configured && (
+                        <p className="mt-2 text-muted-foreground">
+                            Workspace SendGrid allowance today: {sendGridWarmup.daily_used.toLocaleString()} of {sendGridWarmup.daily_limit?.toLocaleString()} submissions reserved · {sendGridWarmup.daily_remaining.toLocaleString()} remaining across all campaigns.
+                        </p>
+                    )}
                 </div>
             )}
             {progressPanelVisible && (

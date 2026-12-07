@@ -103,6 +103,25 @@ it('lets workspace administrators save an isolated interface accent colour', fun
 
     expect($otherOrganisation->fresh()->workspace_branding)->toBeNull();
 });
+it('lets workspace administrators set a campaign cap up to the platform maximum', function () {
+    config(['dispatch.max_recipients' => 65000]);
+    $owner = User::factory()->create();
+    $viewer = User::factory()->create();
+    $organisation = workspaceFor($owner);
+
+    $this->actingAs($owner)
+        ->get("/organisations/{$organisation->id}")
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('organisation.platform_max_campaign_recipients', 65000)
+            ->where('organisation.max_campaign_recipients', null));
+    $this->patch("/organisations/{$organisation->id}/campaign-limits", ['max_campaign_recipients' => 57000])->assertRedirect();
+    expect($organisation->fresh()->max_campaign_recipients)->toBe(57000);
+    $this->patch("/organisations/{$organisation->id}/campaign-limits", ['max_campaign_recipients' => 70000])->assertSessionHasErrors('max_campaign_recipients');
+
+    $this->actingAs($viewer)
+        ->patch("/organisations/{$organisation->id}/campaign-limits", ['max_campaign_recipients' => 50000])
+        ->assertForbidden();
+});
 it('enforces the role matrix', function (string $role, bool $update, bool $members, bool $campaigns) {
     $u = User::factory()->create();
     $o = workspaceFor($u, $role);

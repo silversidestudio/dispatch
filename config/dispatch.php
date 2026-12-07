@@ -1,12 +1,32 @@
 <?php
 
+$sendGridWarmupStages = collect(explode(',', (string) env('DISPATCH_SENDGRID_WARMUP_STAGES', '0:50,7:100,14:250,21:500,28:1000,35:2500,42:5000,49:7500,56:10000')))
+    ->map(function (string $stage) {
+        $parts = array_map('trim', explode(':', $stage, 2));
+        if (count($parts) !== 2 || ! is_numeric($parts[0]) || ! is_numeric($parts[1])) {
+            return null;
+        }
+
+        return ['day' => max(0, (int) $parts[0]), 'daily_limit' => max(1, (int) $parts[1])];
+    })
+    ->filter()
+    ->sortBy('day')
+    ->unique('day')
+    ->values()
+    ->all();
+
 return [
     'provider' => env('DISPATCH_DELIVERY_PROVIDER', 'simulation'),
-    'max_recipients' => max(1, (int) env('DISPATCH_MAX_CAMPAIGN_RECIPIENTS', 10000)), 'retry_seconds' => 30,
+    'max_recipients' => max(1, (int) env('DISPATCH_MAX_CAMPAIGN_RECIPIENTS', 65000)), 'retry_seconds' => 30,
+    'sendgrid_warmup' => [
+        'maximum_daily_limit' => max(1, (int) env('DISPATCH_SENDGRID_WARMUP_MAX_DAILY_LIMIT', 20000)),
+        'stages' => $sendGridWarmupStages ?: [['day' => 0, 'daily_limit' => 50]],
+    ],
     'campaign_queue' => [
         'snapshot_batch_size' => (int) env('DISPATCH_CAMPAIGN_SNAPSHOT_BATCH_SIZE', 250),
         'enqueue_batch_size' => (int) env('DISPATCH_CAMPAIGN_ENQUEUE_BATCH_SIZE', 1000),
         'reservation_minutes' => (int) env('DISPATCH_CAMPAIGN_QUEUE_RESERVATION_MINUTES', 10),
+        'pacing_interval_hours' => min(168, max(1, (int) env('DISPATCH_CAMPAIGN_PACING_INTERVAL_HOURS', 7))),
     ],
     'import_max_rows' => (int) env('DISPATCH_IMPORT_MAX_ROWS', env('DISPATCH_CONTACT_IMPORT_MAX_ROWS', 25000)),
     'contact_import' => ['chunk_size' => 250],

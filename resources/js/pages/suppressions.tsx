@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Errors, Panel, Workspace } from '@/components/workspace';
 import { Link, useForm } from '@inertiajs/react';
-import { ShieldBan, Upload } from 'lucide-react';
+import { Download, Search, ShieldBan, Upload } from 'lucide-react';
 
 type Suppression = { id: number; email: string; reason: string; evidence: string | null; created_at: string };
 type SuppressionImport = {
@@ -27,6 +27,7 @@ export default function Suppressions({
     total,
     maxRows,
     canManage,
+    filters,
 }: {
     company: Company;
     suppressions: Page<Suppression>;
@@ -34,9 +35,17 @@ export default function Suppressions({
     total: number;
     maxRows: number;
     canManage: boolean;
+    filters: { search?: string; reason?: string };
 }) {
     const base = `/organisations/${company.id}/suppressions`;
     const form = useForm({ file: null as File | null, source: 'Unsubscribe list import', evidence: '' });
+    const search = useForm({ search: filters.search ?? '', reason: filters.reason ?? '' });
+    const exportFiltered = () => {
+        const params = new URLSearchParams();
+        if (search.data.search) params.set('search', search.data.search);
+        if (search.data.reason) params.set('reason', search.data.reason);
+        window.location.href = `${base}/export?${params.toString()}`;
+    };
 
     return (
         <Workspace
@@ -147,6 +156,46 @@ export default function Suppressions({
                 title="Suppressed addresses"
                 description="These opt-outs remain company-wide. A new confirmed subscription applies only to the list chosen; it does not restore access to other lists."
             >
+                <form
+                    className="mb-5 flex flex-wrap items-end gap-3"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        search.get(base, { preserveScroll: true, preserveState: true, replace: true });
+                    }}
+                >
+                    <div className="min-w-56 flex-1 space-y-2">
+                        <Label htmlFor="suppression-search">Search email or reason</Label>
+                        <Input
+                            id="suppression-search"
+                            value={search.data.search}
+                            onChange={(event) => search.setData('search', event.target.value)}
+                        />
+                    </div>
+                    <div className="min-w-48 space-y-2">
+                        <Label htmlFor="suppression-reason">Reason</Label>
+                        <select
+                            id="suppression-reason"
+                            className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
+                            value={search.data.reason}
+                            onChange={(event) => search.setData('reason', event.target.value)}
+                        >
+                            <option value="">All reasons</option>
+                            {['unsubscribed', 'objection', 'hard_bounce', 'complaint', 'administratively_blocked', 'suppressed'].map((reason) => (
+                                <option value={reason} key={reason}>
+                                    {reason.replaceAll('_', ' ')}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                    <Button variant="outline">
+                        <Search aria-hidden="true" /> Search
+                    </Button>
+                    {canManage && (
+                        <Button type="button" variant="outline" onClick={exportFiltered}>
+                            <Download aria-hidden="true" /> Export results
+                        </Button>
+                    )}
+                </form>
                 {suppressions.data.length ? (
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">

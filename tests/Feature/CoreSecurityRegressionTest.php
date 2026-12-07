@@ -127,7 +127,7 @@ it('does not accept tenant foreign identity or audience IDs when saving campaign
     [$u,$o,$c] = preparedCampaign();
     $b = workspaceFor($u);
     $this->actingAs($u);
-    $d = $c->only(['name', 'subject', 'sending_identity_id', 'audience_type', 'audience_id', 'html', 'text_body']);
+    $d = $c->only(['name', 'subject', 'sending_identity_id', 'audience_type', 'audience_id', 'html', 'text_body', 'pacing_batch_size']);
     $this->post("/organisations/$b->id/campaigns", $d)->assertSessionHasErrors('sending_identity_id');
     $identity = SendingIdentity::create(['organisation_id' => $b->id, 'name' => 'Sender', 'email' => 'b@example.test', 'domain' => 'example.test']);
     $d['sending_identity_id'] = $identity->id;

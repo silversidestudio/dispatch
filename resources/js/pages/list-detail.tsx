@@ -1,3 +1,4 @@
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { EligibilityStatus, StatusPill } from '@/components/delivery-status';
 import { Company, Contact, Field, Page, Pages } from '@/components/marketing';
 import { Button } from '@/components/ui/button';
@@ -6,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { Errors, Panel, Workspace } from '@/components/workspace';
 import { readableLabel } from '@/lib/labels';
 import { Link, router, useForm } from '@inertiajs/react';
-import { Check, Minus, Search, UserMinus, UserPlus } from 'lucide-react';
+import { Check, Download, Minus, Search, UserMinus, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 export default function List({
     company,
@@ -14,6 +15,7 @@ export default function List({
     publicSubscriptionsEnabled,
     contacts,
     contactsView,
+    searchValue,
     allContactCount,
     listContactCount,
     eligible,
@@ -33,6 +35,7 @@ export default function List({
     publicSubscriptionsEnabled: boolean;
     contacts: Page<Contact>;
     contactsView: 'all' | 'members' | 'select';
+    searchValue: string;
     allContactCount: number;
     listContactCount: number;
     eligible: number;
@@ -47,8 +50,19 @@ export default function List({
         subscription_page_enabled: list.subscription_page_enabled,
         subscriber_page_description: list.subscriber_page_description ?? '',
     });
-    const search = useForm({ search: '' });
+    const search = useForm({ search: searchValue });
     const [ids, setIds] = useState<number[]>([]);
+    const [allMembersSelected, setAllMembersSelected] = useState(false);
+    const exportMembers = () => {
+        const params = new URLSearchParams();
+        if (allMembersSelected) {
+            params.set('all_matching', '1');
+            if (search.data.search) params.set('search', search.data.search);
+        } else {
+            ids.forEach((id) => params.append('ids[]', String(id)));
+        }
+        window.location.href = `${base}/export?${params.toString()}`;
+    };
     return (
         <Workspace title={list.name} subtitle={`${list.is_test ? 'Test audience · ' : ''}${eligible} currently eligible contacts · ${company.name}`}>
             <Panel title="List details">
@@ -142,7 +156,7 @@ export default function List({
                                 preserveScroll
                                 preserveState
                                 aria-current={active ? 'page' : undefined}
-                                onClick={() => setIds([])}
+                                onClick={() => { setIds([]); setAllMembersSelected(false); }}
                                 className={`inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors ${active ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
                             >
                                 {tab.label}
@@ -157,15 +171,48 @@ export default function List({
                     className="mb-4 flex flex-wrap items-end gap-3"
                     onSubmit={(e) => {
                         e.preventDefault();
+                        setIds([]);
+                        setAllMembersSelected(false);
                         router.get(base, { contacts_view: contactsView, search: search.data.search }, { preserveScroll: true, preserveState: true, replace: true });
                     }}
                 >
-                    <Field label="Search contact email" value={search.data.search} change={(v) => search.setData('search', v)} />
+                    <Field label="Search contacts" value={search.data.search} change={(v) => search.setData('search', v)} />
                     <Button variant="outline">
                         <Search aria-hidden="true" />
                         Search
                     </Button>
                 </form>
+                {canManage && contactsView === 'members' && !allMembersSelected && (
+                    <Button className="mb-4" variant="outline" disabled={!contacts.total} onClick={() => { setAllMembersSelected(true); setIds([]); }}>
+                        Select all matching ({contacts.total.toLocaleString()})
+                    </Button>
+                )}
+                {canManage && contactsView === 'members' && allMembersSelected && (
+                    <div className="mb-4 flex flex-wrap items-center gap-2">
+                        <span className="text-sm" role="status">All {contacts.total.toLocaleString()} matching contacts are selected.</span>
+                        <Button variant="outline" onClick={exportMembers}><Download aria-hidden="true" /> Export selected</Button>
+                        <Button variant="ghost" onClick={() => setAllMembersSelected(false)}>Clear selection</Button>
+                        <ConfirmDialog
+                            trigger={<Button variant="outline"><UserMinus aria-hidden="true" /> Delete all selected from list</Button>}
+                            title="Delete these contacts from this list?"
+                            description={`This removes ${contacts.total.toLocaleString()} contacts from this list only. Their contact records, suppression status and other lists remain unchanged.`}
+                            confirmLabel="Delete from list"
+                            onConfirm={() => router.post(base + '/members', { all_matching: true, search: search.data.search, action: 'remove' }, { onSuccess: () => { setIds([]); setAllMembersSelected(false); } })}
+                        />
+                    </div>
+                )}
+                {canManage && contactsView === 'members' && ids.length > 0 && (
+                    <div className="mb-4 flex flex-wrap items-center gap-2">
+                        <Button variant="outline" onClick={exportMembers}><Download aria-hidden="true" /> Export selected</Button>
+                        <ConfirmDialog
+                            trigger={<Button variant="outline"><UserMinus aria-hidden="true" /> Delete from list</Button>}
+                            title="Delete these contacts from this list?"
+                            description="This removes them from this list only. Their contact records, suppression status and other lists remain unchanged."
+                            confirmLabel="Delete from list"
+                            onConfirm={() => router.post(base + '/members', { ids, action: 'remove' }, { onSuccess: () => setIds([]) })}
+                        />
+                    </div>
+                )}
                 {canManage && contactsView === 'select' && (
                     <div className="mb-4 flex gap-3">
                         <Button
@@ -190,11 +237,12 @@ export default function List({
                         <thead>
                             <tr>
                                 <th className="p-3">
-                                    {contactsView === 'select' && (
+                                    {(contactsView === 'select' || contactsView === 'members') && canManage && (
                                         <input
                                             type="checkbox"
                                             aria-label="Select page"
-                                            checked={contacts.data.length > 0 && contacts.data.every((c) => ids.includes(c.id))}
+                                            checked={allMembersSelected || (contacts.data.length > 0 && contacts.data.every((c) => ids.includes(c.id)))}
+                                            disabled={allMembersSelected}
                                             onChange={(e) => setIds(e.target.checked ? contacts.data.map((c) => c.id) : [])}
                                         />
                                     )}
@@ -216,11 +264,12 @@ export default function List({
                             ) : contacts.data.map((c) => (
                                 <tr key={c.id} className="border-t">
                                     <td className="p-3">
-                                        {contactsView === 'select' && (
+                                        {(contactsView === 'select' || contactsView === 'members') && canManage && (
                                             <input
                                                 type="checkbox"
                                                 aria-label={`Select ${c.email}`}
-                                                checked={ids.includes(c.id)}
+                                                checked={allMembersSelected || ids.includes(c.id)}
+                                                disabled={allMembersSelected}
                                                 onChange={(e) => setIds(e.target.checked ? [...ids, c.id] : ids.filter((id) => id !== c.id))}
                                             />
                                         )}

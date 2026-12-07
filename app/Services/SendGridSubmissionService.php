@@ -7,6 +7,7 @@ use App\Delivery\SendGridDeliveryProvider;
 use App\Delivery\SmtpDeliveryProvider;
 use App\Delivery\SubmissionResult;
 use App\Exceptions\PilotSubmissionBlocked;
+use App\Exceptions\WarmupSubmissionBlocked;
 use App\Jobs\DeliverRecipient;
 use App\Models\AuditLog;
 use App\Models\Campaign;
@@ -86,6 +87,21 @@ class SendGridSubmissionService
             $pilot = app(SendGridPilotGuard::class);
             $mode = $c->snapshot['delivery_mode'] ?? '';
             $provider = $mode === 'smtp_live' ? 'smtp' : 'sendgrid';
+            if ($mode === 'sendgrid_live') {
+                $warmup = app(SendGridWarmupGuard::class);
+                if ($reason = $warmup->campaignBatchError($c)) {
+                    $r->update(['queue_reserved_at' => null]);
+                    $c->update(['status' => 'paused', 'paused_from' => 'processing']);
+                    AuditLog::record('campaign.warmup_blocked', $c->organisation_id, ['campaign_id' => $c->id, 'reason' => $reason]);
+
+                    return null;
+                }
+                if ($warmup->blockReason(Organisation::findOrFail($c->organisation_id)) === 'warmup_daily_limit_reached') {
+                    $r->update(['status' => 'deferred', 'next_attempt_at' => now('UTC')->startOfDay()->addDay(), 'queue_reserved_at' => null]);
+
+                    return null;
+                }
+            }
             $block = in_array($mode, ['sendgrid_live', 'smtp_live'], true) ? $pilot->blockReason($r->email, $c->organisation_id) : null;
             if ($block) {
                 $c->update(['status' => 'paused', 'paused_from' => 'processing']);
@@ -153,6 +169,10 @@ class SendGridSubmissionService
             $result = $c->snapshot['delivery_mode'] === 'smtp_live'
                 ? app(SmtpDeliveryProvider::class)->submit($message, $attempt->number)
                 : app(SendGridDeliveryProvider::class)->submit($message, $attempt->number);
+        } catch (WarmupSubmissionBlocked $e) {
+            $result = $e->reason === 'warmup_daily_limit_reached'
+                ? new SubmissionResult('deferred', '', null, $e->reason, $e->retryAfter)
+                : new SubmissionResult('not_submitted', '', null, $e->reason);
         } catch (PilotSubmissionBlocked $e) {
             $result = new SubmissionResult('not_submitted', '', null, $e->getMessage());
         } catch (\Throwable) {
@@ -181,7 +201,7 @@ class SendGridSubmissionService
             }
             $outcome = $result->outcome;
             $a->update(['outcome' => $outcome, 'provider_message_id' => $result->messageId, 'http_status' => $result->httpStatus, 'diagnostic_code' => $result->diagnostic, 'finished_at' => now()]);
-            $retryableHold = $outcome === 'not_submitted' && (in_array($result->diagnostic, ['pilot_scope_blocked', 'pilot_daily_limit_reached', 'bi_eligibility_stale'], true)
+            $retryableHold = $outcome === 'not_submitted' && (in_array($result->diagnostic, ['pilot_scope_blocked', 'pilot_daily_limit_reached', 'bi_eligibility_stale', 'warmup_configuration_missing', 'warmup_paused', 'warmup_attempt_already_reserved', 'warmup_batch_no_longer_approved'], true)
                 || ($c->status === 'paused' && $result->diagnostic === 'pre_submission_guard'));
             $status = $retryableHold && $c->status !== 'cancelled' ? 'pending' : match ($outcome) {
                 'accepted' => 'accepted','sandbox_validated' => 'sandbox_validated','uncertain' => 'uncertain','deferred' => 'deferred','not_submitted' => 'cancelled',default => 'failed'
@@ -208,9 +228,22 @@ class SendGridSubmissionService
             ]);
             $liveMode = in_array($c->snapshot['delivery_mode'], ['sendgrid_live', 'smtp_live'], true);
             DeliveryEvent::firstOrCreate(['event_key' => $a->provider.'-attempt-'.$a->id], ['organisation_id' => $r->organisation_id, 'campaign_id' => $r->campaign_id, 'campaign_recipient_id' => $r->id, 'delivery_attempt_id' => $a->id, 'type' => $outcome, 'provider' => $a->provider, 'simulated' => ! $liveMode, 'occurred_at' => now(), 'provider_message_id' => $result->messageId, 'metadata' => ['http_status' => $result->httpStatus, 'diagnostic' => $result->diagnostic]]);
+            if (in_array($result->diagnostic, ['warmup_configuration_missing', 'warmup_paused', 'warmup_attempt_already_reserved', 'warmup_batch_no_longer_approved'], true)) {
+                if ($c->status === 'processing') {
+                    $c->update(['status' => 'paused', 'paused_from' => 'processing']);
+                }
+                AuditLog::record('campaign.warmup_blocked', $c->organisation_id, ['campaign_id' => $c->id, 'diagnostic' => $result->diagnostic]);
+            }
             if ($result->diagnostic === 'provider_authentication_failed' || str_starts_with($result->diagnostic ?? '', 'pilot_')) {
                 if ($c->status === 'processing') {
                     $c->update(['status' => 'paused', 'paused_from' => 'processing']);
+                }
+                if ($result->diagnostic === 'provider_authentication_failed') {
+                    $organisation = Organisation::whereKey($c->organisation_id)->lockForUpdate()->first();
+                    if ($organisation && ! $organisation->sendgrid_warmup_paused_at) {
+                        $organisation->forceFill(['sendgrid_warmup_paused_at' => now(), 'sendgrid_warmup_pause_reason' => 'SendGrid rejected a live request. Review the account and credentials before resuming.'])->save();
+                        AuditLog::record('platform.sendgrid_warmup_auto_paused', $organisation->id, ['campaign_id' => $c->id]);
+                    }
                 }
                 AuditLog::record($result->diagnostic === 'provider_authentication_failed' ? 'campaign.provider_authentication_failed' : 'campaign.pilot_blocked', $c->organisation_id, ['campaign_id' => $c->id, 'diagnostic' => $result->diagnostic]);
             }

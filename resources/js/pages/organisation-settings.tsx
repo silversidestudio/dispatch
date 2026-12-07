@@ -16,6 +16,8 @@ type Props = {
         postal_address: string | null;
         email_branding?: Branding | null;
         workspace_branding?: { primary_color?: string } | null;
+        max_campaign_recipients: number | null;
+        platform_max_campaign_recipients: number;
         tracking: { open: boolean; click: boolean; reviewed_at: string | null };
         public_subscriptions_enabled: boolean;
         privacy_policy_url: string | null;
@@ -31,6 +33,7 @@ export default function OrganisationSettings({ organisation, canUpdate, canManag
         public_subscriptions_enabled: organisation.public_subscriptions_enabled,
         privacy_policy_url: organisation.privacy_policy_url ?? '',
     });
+    const campaignLimits = useForm({ max_campaign_recipients: organisation.max_campaign_recipients ? String(organisation.max_campaign_recipients) : '' });
     return (
         <Workspace title="Workspace settings" subtitle={organisation.name}>
             <Panel
@@ -61,6 +64,34 @@ export default function OrganisationSettings({ organisation, canUpdate, canManag
             </Panel>
             <WorkspaceBranding id={organisation.id} primaryColor={organisation.workspace_branding?.primary_color} canUpdate={canUpdate} />
             <EmailBranding id={organisation.id} branding={organisation.email_branding} canUpdate={canUpdate} />
+            <Panel
+                title="Campaign audience limit"
+                description={`Set the maximum number of eligible recipients for a campaign in this workspace. The platform limit is ${organisation.platform_max_campaign_recipients.toLocaleString()}. This setting applies to new campaigns.`}
+            >
+                <form
+                    className="max-w-xl space-y-3"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        campaignLimits.patch(`/organisations/${organisation.id}/campaign-limits`);
+                    }}
+                >
+                    <Label htmlFor="max-campaign-recipients">Maximum recipients per campaign</Label>
+                    <Input
+                        id="max-campaign-recipients"
+                        type="number"
+                        min={1}
+                        max={organisation.platform_max_campaign_recipients}
+                        step={1}
+                        placeholder={`Platform maximum (${organisation.platform_max_campaign_recipients.toLocaleString()})`}
+                        value={campaignLimits.data.max_campaign_recipients}
+                        disabled={!canUpdate}
+                        onChange={(event) => campaignLimits.setData('max_campaign_recipients', event.target.value)}
+                    />
+                    <p className="text-muted-foreground text-sm">Leave blank to use the platform maximum. The platform administrator controls that maximum.</p>
+                    <Errors errors={campaignLimits.errors} />
+                    {canUpdate && <Button disabled={campaignLimits.processing}>Save campaign limit</Button>}
+                </form>
+            </Panel>
             <Panel
                 title="Public subscriptions"
                 description="Allow people to subscribe to individual mailing lists through a hosted sign-up page. Subscribers must confirm by email before they become eligible for that list."

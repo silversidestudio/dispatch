@@ -17,6 +17,7 @@ use App\Services\CampaignAnalytics;
 use App\Services\CampaignService;
 use App\Services\EligibilityService;
 use App\Services\SendGridSubmissionService;
+use App\Services\SendGridWarmupGuard;
 use App\Services\UnsubscribeService;
 use App\Services\WebhookService;
 use Illuminate\Http\Client\ConnectionException;
@@ -31,7 +32,7 @@ function sgFixture(): array
     Http::preventStrayRequests();
     config(['dispatch.pilot.enabled' => false, 'dispatch.provider' => 'sendgrid', 'dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test-key-not-real', 'dispatch.sendgrid.live_enabled' => true, 'dispatch.sendgrid.webhook_key' => 'test-key', 'app.url' => 'https://dispatch.example.test']);
     [$u,$o,$c] = preparedCampaign();
-    $o->forceFill(['sendgrid_api_key' => 'test-key-not-real', 'sendgrid_webhook_key' => 'test-key', 'open_tracking_enabled' => true, 'click_tracking_enabled' => true, 'tracking_reviewed_at' => now(), 'tracking_review_evidence' => 'Test approval fixture only'])->save();
+    $o->forceFill(['sendgrid_api_key' => 'test-key-not-real', 'sendgrid_webhook_key' => 'test-key', 'open_tracking_enabled' => true, 'click_tracking_enabled' => true, 'tracking_reviewed_at' => now(), 'tracking_review_evidence' => 'Test approval fixture only', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
     SendingIdentity::whereKey($c->sending_identity_id)->update(['provider_authorised' => true, 'verification_status' => 'verified', 'verified_at' => now()]);
     $c->update(['delivery_mode' => 'sendgrid_live', 'open_tracking' => true, 'click_tracking' => true]);
     $s = app(CampaignService::class);
@@ -112,7 +113,7 @@ it('builds a v3 sandbox request with explicit tracking and unsubscribe headers',
     config(['dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test', 'dispatch.sendgrid.live_enabled' => false]);
     Http::fake(['api.sendgrid.com/v3/mail/send' => Http::response([], 200)]);
     $o = Organisation::create(['name' => 'Sandbox']);
-    $o->forceFill(['sendgrid_api_key' => 'company-test'])->save();
+    $o->forceFill(['sendgrid_api_key' => 'company-test', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
     $m = new DeliveryMessage('correlation', 'to@example.test', 'from@example.test', 'Subject', '<p>Safe</p>', 'Safe', null, true, false, false, false, ['List-Unsubscribe' => '<https://example.test/one-click/token>', 'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click'], organisationId: $o->id, credentialFingerprint: $o->sendGridCredentialFingerprint());
     $result = app(SendGridDeliveryProvider::class)->submit($m, 1);
     expect($result->outcome)->toBe('sandbox_validated');
@@ -122,7 +123,7 @@ it('classifies provider responses conservatively', function (int $code, string $
     config(['dispatch.pilot.enabled' => false, 'dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test', 'dispatch.sendgrid.live_enabled' => true]);
     Http::fake(['*' => Http::response([], $code, ['X-Message-Id' => 'id', 'Retry-After' => '20'])]);
     $o = Organisation::create(['name' => 'Live test']);
-    $o->forceFill(['sendgrid_api_key' => 'company-test'])->save();
+    $o->forceFill(['sendgrid_api_key' => 'company-test', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
     $m = new DeliveryMessage('id', 'to@example.test', 'from@example.test', 'Subject', 'HTML', 'Text', null, false, true, organisationId: $o->id, credentialFingerprint: $o->sendGridCredentialFingerprint());
     expect(app(SendGridDeliveryProvider::class)->submit($m, 1)->outcome)->toBe($outcome);
 })->with([[202, 'accepted'], [401, 'rejected'], [403, 'rejected'], [400, 'rejected'], [429, 'deferred'], [500, 'uncertain'], [408, 'uncertain']]);
@@ -159,6 +160,45 @@ it('holds ambiguous timeouts and job replays instead of resending', function () 
     expect($r->fresh()->status)->toBe('uncertain');
     expect(DeliveryAttempt::first()->diagnostic_code)->toBe('network_outcome_unknown');
     expect($calls)->toBe(1);
+});
+it('pauses a queued campaign when its batch exceeds the latest platform warm-up approval', function () {
+    [$u,$o,$c,$r] = sgFixture();
+    $o->forceFill(['sendgrid_warmup_started_at' => now()])->save();
+    Http::fake();
+
+    app(SendGridSubmissionService::class)->handle($r->id);
+
+    expect($c->fresh()->status)->toBe('paused')
+        ->and($r->fresh()->status)->toBe('pending')
+        ->and(DeliveryAttempt::count())->toBe(0);
+    Http::assertNothingSent();
+});
+it('automatically pauses the company ramp after SendGrid rejects account authentication', function () {
+    [$u, $o, $c, $r] = sgFixture();
+    Http::fake(['*' => Http::response([], 403)]);
+
+    app(SendGridSubmissionService::class)->handle($r->id);
+
+    expect($c->fresh()->status)->toBe('paused')
+        ->and($o->fresh()->sendgrid_warmup_paused_at)->not->toBeNull()
+        ->and($o->fresh()->sendgrid_warmup_pause_reason)->toContain('Review the account');
+    Http::assertSentCount(1);
+});
+it('holds unsent recipients until the next UTC day when the shared warm-up allowance is used', function () {
+    [$u,$o,$c,$r] = sgFixture();
+    config(['dispatch.sendgrid_warmup.stages' => [['day' => 0, 'daily_limit' => 50]]]);
+    $c->update(['pacing_batch_size' => 50, 'snapshot' => [...$c->snapshot, 'pacing' => ['batch_size' => 50, 'interval_hours' => 7]]]);
+    for ($i = 0; $i < 50; $i++) {
+        app(SendGridWarmupGuard::class)->reserve($o->id, 'another-campaign-request-'.$i);
+    }
+    Http::fake();
+
+    app(SendGridSubmissionService::class)->handle($r->id);
+
+    expect($r->fresh()->status)->toBe('deferred')
+        ->and($r->fresh()->next_attempt_at->isTomorrow())->toBeTrue()
+        ->and(DeliveryAttempt::count())->toBe(0);
+    Http::assertNothingSent();
 });
 it('rechecks eligibility identity and suspension before external work', function () {
     [$u,$o,$c,$r] = sgFixture();

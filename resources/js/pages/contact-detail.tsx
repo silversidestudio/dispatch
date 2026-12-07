@@ -20,6 +20,7 @@ export default function Detail({
     canPrivacy,
     evidence,
     suppression,
+    resubscribeLists,
     history,
 }: {
     company: Company;
@@ -30,6 +31,7 @@ export default function Detail({
     canPrivacy: boolean;
     evidence: Evidence[];
     suppression: { reason: string } | null;
+    resubscribeLists: { id: number; name: string }[];
     history: { id: number; action: string; created_at: string }[];
 }) {
     const base = `/organisations/${company.id}/contacts/${contact.id}`;
@@ -45,11 +47,18 @@ export default function Detail({
     });
     const e = useForm({ basis: 'consent', evidence: '', method: '', policy_version: '', recorded_at: new Date().toISOString().slice(0, 16) });
     const s = useForm({ reason: 'administratively_blocked', evidence: '' });
+    const re = useForm<{ mailing_list_id: string; evidence: string; method: string; policy_version: string; confirmed: boolean }>({
+        mailing_list_id: '',
+        evidence: '',
+        method: 'Confirmed request from contact',
+        policy_version: '',
+        confirmed: false,
+    });
     const a = useForm({ key: '', value: '' });
     return (
         <Workspace
             title={contact.email}
-            subtitle={`${company.name} · ${eligible ? 'Eligible for marketing' : eligibleLists.length ? `${suppression ? 'Reconfirmed for' : 'Confirmed for'} ${eligibleLists.join(', ')} only` : 'Not eligible for marketing'}${suppression ? ` · Company-wide ${eligibilityLabel(suppression.reason)} remains for other lists` : ''}`}
+            subtitle={`${company.name} · ${eligible ? 'Eligible for marketing' : eligibleLists.length ? `${suppression ? 'Reconfirmed for' : 'Confirmed for'} ${eligibleLists.join(', ')} only` : 'Not eligible for marketing'}${suppression ? ` · Company-wide ${eligibilityLabel(suppression.reason)} remains in place` : ''}`}
         >
             <Panel title="Contact profile">
                 <form
@@ -151,6 +160,52 @@ export default function Detail({
                         </form>
                     </Panel>
                 </div>
+            )}
+            {canManage && suppression?.reason === 'unsubscribed' && resubscribeLists.length > 0 && (
+                <Panel
+                    title="Record a new subscription"
+                    description="Use this only after the person has asked to receive messages from a specific list again. This clears Dispatch’s unsubscribe block after recording the request. Other lists still need their own consent, and your email provider may keep a separate block."
+                >
+                    <form
+                        className="max-w-2xl space-y-4"
+                        onSubmit={(ev) => {
+                            ev.preventDefault();
+                            re.post(base + '/resubscribe');
+                        }}
+                    >
+                        <Select label="Mailing list" value={re.data.mailing_list_id} change={(value) => re.setData('mailing_list_id', value)}>
+                            <option value="">Choose a list</option>
+                            {resubscribeLists.map((list) => (
+                                <option key={list.id} value={list.id}>
+                                    {list.name}
+                                </option>
+                            ))}
+                        </Select>
+                        <Field
+                            label="How did they ask to subscribe?"
+                            value={re.data.method}
+                            required
+                            change={(value) => re.setData('method', value)}
+                        />
+                        <Field label="Record of their request" value={re.data.evidence} required change={(value) => re.setData('evidence', value)} />
+                        <Field
+                            label="Notice or policy version (optional)"
+                            value={re.data.policy_version}
+                            change={(value) => re.setData('policy_version', value)}
+                        />
+                        <label className="flex items-start gap-3 text-sm">
+                            <input
+                                className="accent-primary mt-1 size-4"
+                                type="checkbox"
+                                checked={re.data.confirmed}
+                                onChange={(event) => re.setData('confirmed', event.target.checked)}
+                            />
+                            <span>I have a new request from this person to receive email from this list.</span>
+                        </label>
+                        <Errors errors={re.errors} />
+                        <Button disabled={re.processing || !re.data.mailing_list_id || !re.data.confirmed}>Record new subscription</Button>
+                    </form>
+                </Panel>
             )}
             <Panel title="Eligibility history">
                 {evidence.length ? (

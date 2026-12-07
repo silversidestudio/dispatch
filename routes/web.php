@@ -22,6 +22,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('/organisations/{organisation}', [OrganisationController::class, 'show'])->name('organisations.show');
     Route::patch('/organisations/{organisation}', [OrganisationController::class, 'update'])->name('organisations.update');
     Route::patch('/organisations/{organisation}/workspace-branding', [OrganisationController::class, 'updateWorkspaceBranding'])->name('organisations.workspace-branding');
+    Route::patch('/organisations/{organisation}/campaign-limits', [OrganisationController::class, 'updateCampaignLimits'])->name('organisations.campaign-limits');
     Route::post('/organisations/{organisation}/invitations', [OrganisationController::class, 'invite'])->middleware('throttle:10,1')->name('organisations.invite');
     Route::patch('/organisations/{organisation}/members/{member}', [OrganisationController::class, 'role'])->name('organisations.role');
     Route::post('/invitations/{token}', [OrganisationController::class, 'accept'])->middleware('throttle:10,1');

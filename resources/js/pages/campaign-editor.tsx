@@ -1,16 +1,16 @@
-import { EmailEditor } from '@/components/email-editor';
 import { CampaignWorkflow } from '@/components/campaign-workflow';
+import { EmailEditor } from '@/components/email-editor';
 import { Company, Field, Select } from '@/components/marketing';
 import { PlainTextAlternative } from '@/components/plain-text-alternative';
 import { Button } from '@/components/ui/button';
 import { Errors, Panel, Workspace } from '@/components/workspace';
+import { readableLabel } from '@/lib/labels';
+import { SharedData } from '@/types';
 import { useForm, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { Campaign } from './campaigns';
 import { Identity } from './identities';
 import { Template } from './templates';
-import { readableLabel } from '@/lib/labels';
-import { SharedData } from '@/types';
 export default function Editor({
     company,
     campaign,
@@ -19,6 +19,9 @@ export default function Editor({
     segments,
     templates,
     defaultEmail,
+    pacingIntervalHours,
+    priorWaveCount,
+    sendGridWarmup,
     canUseSimulation,
     canUseSmtp,
 }: {
@@ -29,6 +32,26 @@ export default function Editor({
     segments: { id: number; name: string }[];
     templates: Template[];
     defaultEmail: { html: string; text_body: string };
+    pacingIntervalHours: number;
+    priorWaveCount: number;
+    sendGridWarmup: {
+        configured: boolean;
+        configuration_error: string | null;
+        account_age_days: number | null;
+        ip_type: 'shared' | 'dedicated' | null;
+        warmup_started_at: string | null;
+        warmup_day: number;
+        stage_number: number;
+        stage_count: number;
+        next_stage_day: number | null;
+        maximum_batch_size: number | null;
+        allowed_batch_sizes: number[];
+        daily_limit: number | null;
+        daily_used: number;
+        daily_remaining: number;
+        paused_at: string | null;
+        pause_reason: string | null;
+    };
     canUseSimulation: boolean;
     canUseSmtp: boolean;
 }) {
@@ -36,6 +59,8 @@ export default function Editor({
         delivery_mode: campaign?.delivery_mode ?? 'sendgrid_live',
         open_tracking: campaign?.open_tracking ?? false,
         click_tracking: campaign?.click_tracking ?? false,
+        single_wave_only: campaign?.single_wave_only ?? false,
+        pacing_batch_size: String(campaign?.pacing_batch_size ?? ''),
         name: campaign?.name ?? '',
         subject: campaign?.subject ?? '',
         preview_text: campaign?.preview_text ?? '',
@@ -46,14 +71,17 @@ export default function Editor({
         html: campaign?.html ?? defaultEmail.html,
         text_body: campaign?.text_body ?? defaultEmail.text_body,
     });
-    const [count, setCount] = useState<{ total: number; eligible: number } | null>(null);
+    const [count, setCount] = useState<{ total: number; eligible: number; previously_sent: number } | null>(null);
     const { name: appName } = usePage<SharedData>().props;
     const base = `/organisations/${company.id}`;
+    const allBatchSizes = [50, 100, 250, 500, 1000, 2500, 5000, 7500, 10000, 20000];
+    const batchSizes = f.data.delivery_mode === 'sendgrid_live' ? sendGridWarmup.allowed_batch_sizes : allBatchSizes;
     useEffect(() => {
         setCount(null);
         if (!f.data.audience_id) return;
         const controller = new AbortController();
-        fetch(`${base}/audience-preview?type=${f.data.audience_type}&id=${f.data.audience_id}`, {
+        const campaignQuery = campaign?.id ? `&campaign_id=${campaign.id}` : '';
+        fetch(`${base}/audience-preview?type=${f.data.audience_type}&id=${f.data.audience_id}${campaignQuery}`, {
             signal: controller.signal,
             headers: { Accept: 'application/json' },
         })
@@ -94,7 +122,11 @@ export default function Editor({
                 </Panel>
                 <Panel
                     title="Sending and tracking"
-                    description={canUseSimulation ? 'Choose a test or enabled live service. Tracking is optional and remains off unless your organisation has approved it.' : 'Choose an enabled live service. Tracking remains off unless your organisation has approved it.'}
+                    description={
+                        canUseSimulation
+                            ? 'Choose a test or enabled live service. Tracking is optional and remains off unless your organisation has approved it.'
+                            : 'Choose an enabled live service. Tracking remains off unless your organisation has approved it.'
+                    }
                 >
                     {canUseSimulation || canUseSmtp ? (
                         <Select label="Delivery mode" value={f.data.delivery_mode} change={(v) => f.setData('delivery_mode', v)}>
@@ -118,9 +150,56 @@ export default function Editor({
                     </div>
                 </Panel>
                 <Panel
+                    title={f.data.delivery_mode === 'sendgrid_live' ? 'SendGrid warm-up and sending pace' : 'Sending pace'}
+                    description={f.data.single_wave_only ? `This campaign sends one group only. A follow-up group can be scheduled no earlier than ${pacingIntervalHours} hours after the previous live submissions; the daily warm-up allowance still applies.` : `The first batch starts when the campaign is ready; each later batch waits ${pacingIntervalHours} hours after the previous batch has finished submitting. The platform administrator sets this interval. Simulations are not delayed.`}
+                >
+                    {f.data.delivery_mode === 'sendgrid_live' && (
+                        <div className="mb-4 rounded-lg border p-4 text-sm">
+                            {!sendGridWarmup.configured ? (
+                                <p className="text-amber-700 dark:text-amber-400">SendGrid sending is held until a platform administrator confirms the account uses a shared or dedicated IP and checks the warm-up status.</p>
+                            ) : (
+                                <>
+                                    <p>Automatic warm-up stage <strong>{sendGridWarmup.stage_number} of {sendGridWarmup.stage_count}</strong> · up to <strong>{sendGridWarmup.daily_limit?.toLocaleString()}</strong> submissions today.</p>
+                                    <p className="mt-1">Used today: <strong>{sendGridWarmup.daily_used.toLocaleString()}</strong> · remaining: <strong>{sendGridWarmup.daily_remaining.toLocaleString()}</strong>.</p>
+                                    {sendGridWarmup.next_stage_day !== null && <p className="mt-1 text-muted-foreground">The next daily maximum becomes available on ramp day {sendGridWarmup.next_stage_day + 1}.</p>}
+                                </>
+                            )}
+                            <p className="mt-1 text-muted-foreground">The available batch choices are limited by this stage, and the daily allowance is shared across campaigns. The ramp starts with the first live submission; unused days before that do not increase the limit.</p>
+                            {sendGridWarmup.ip_type === 'shared' && <p className="mt-1 text-muted-foreground">Your account uses a SendGrid shared IP pool. SendGrid manages the IP pool; this is Dispatch’s account-level volume ramp.</p>}
+                            {sendGridWarmup.ip_type === 'dedicated' && <p className="mt-1 text-muted-foreground">For a dedicated IP, also follow SendGrid’s IP warm-up guidance in your SendGrid account.</p>}
+                        </div>
+                    )}
+                    <Select label={f.data.single_wave_only ? 'Recipients in this group' : 'Live campaign batch size'} value={f.data.pacing_batch_size} change={(v) => f.setData('pacing_batch_size', v)}>
+                        <option value="">Choose a batch size</option>
+                        {f.data.pacing_batch_size && !batchSizes.includes(Number(f.data.pacing_batch_size)) && (
+                            <option value={f.data.pacing_batch_size} disabled>{Number(f.data.pacing_batch_size).toLocaleString()} · no longer approved</option>
+                        )}
+                        {batchSizes.map((size) => (
+                            <option value={String(size)} key={size}>
+                                {f.data.single_wave_only ? `${size.toLocaleString()} recipients in this group` : `${size.toLocaleString()} recipients every ${pacingIntervalHours} hours`}
+                            </option>
+                        ))}
+                    </Select>
+                    {['sendgrid_live', 'smtp_live'].includes(f.data.delivery_mode) && (
+                        <label className="mt-4 flex items-start gap-3 rounded-lg border p-4 text-sm">
+                            <input type="checkbox" className="mt-1" checked={f.data.single_wave_only} onChange={(event) => f.setData('single_wave_only', event.target.checked)} />
+                            <span>
+                                <span className="block font-medium">Send one group only</span>
+                                <span className="text-muted-foreground mt-1 block">Send up to the selected group size, then stop. You can start the next group from this campaign after it finishes. Leave this off to keep sending through the full audience in paced batches.</span>
+                            </span>
+                        </label>
+                    )}
+                </Panel>
+                <Panel
                     title="Audience"
                     description="Only eligible contacts are included. Suppressed and archived contacts stay out, even when they belong to the selected list."
                 >
+                    {priorWaveCount > 0 && (
+                        <div className="mb-4 rounded-lg border border-primary/30 bg-primary/5 p-4 text-sm">
+                            <p className="font-medium">Follow-up send · wave {priorWaveCount + 1}</p>
+                            <p className="text-muted-foreground mt-1">This draft is part of an earlier campaign series. Contacts already submitted to a live provider, awaiting a result, or still in an active wave will be skipped automatically.</p>
+                        </div>
+                    )}
                     <div className="grid gap-4 md:grid-cols-2">
                         <Select
                             label="Audience type"
@@ -137,14 +216,16 @@ export default function Editor({
                             <option value="">Choose a list or segment</option>
                             {(f.data.audience_type === 'list' ? lists : segments).map((a) => (
                                 <option value={a.id} key={a.id}>
-                                    {a.name}{'is_test' in a && a.is_test ? ' · Test audience' : ''}
+                                    {a.name}
+                                    {'is_test' in a && a.is_test ? ' · Test audience' : ''}
                                 </option>
                             ))}
                         </Select>
                     </div>
                     {count && (
                         <p role="status" className="mt-4 text-sm">
-                            {count.total} contacts · {count.eligible} eligible · {count.total - count.eligible} excluded
+                            {count.total.toLocaleString()} contacts · {count.eligible.toLocaleString()} eligible remain · {count.previously_sent.toLocaleString()} already sent or in another wave · {Math.max(0, count.total - count.eligible - count.previously_sent).toLocaleString()} currently ineligible
+                            {f.data.single_wave_only && f.data.pacing_batch_size && <span className="block font-medium">This group will include up to {Math.min(count.eligible, Number(f.data.pacing_batch_size)).toLocaleString()} recipients.</span>}
                         </p>
                     )}
                 </Panel>

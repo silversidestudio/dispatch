@@ -18,8 +18,32 @@ export default function Company({
     counts,
     deliveryActivity,
     sendingIdentities,
+    sendGridWarmup,
 }: {
     sendingIdentities: ProviderIdentity[];
+    sendGridWarmup: {
+        configured: boolean;
+        configuration_error: string | null;
+        account_started_at: string | null;
+        account_age_days: number | null;
+        ip_type: 'shared' | 'dedicated' | null;
+        native_warmup_confirmed: boolean;
+        warmup_started_at: string | null;
+        warmup_day: number;
+        stage_number: number;
+        stage_count: number;
+        next_stage_day: number | null;
+        maximum_batch_size: number | null;
+        allowed_batch_sizes: number[];
+        daily_limit: number | null;
+        daily_limit_ceiling: number;
+        daily_used: number;
+        daily_remaining: number;
+        paused_at: string | null;
+        pause_reason: string | null;
+        stages: { day: number; daily_limit: number }[];
+        reviewed_at: string | null;
+    };
     counts: Record<string, number>;
     deliveryActivity: { type: string; total: number; simulated: boolean }[];
     company: { id: number; name: string; website: string | null; postal_address: string | null };
@@ -33,6 +57,14 @@ export default function Company({
     const add = useForm({ user_id: '', role: 'viewer' });
     const invite = useForm({ email: '', role: 'viewer' });
     const transfer = useForm({ member_id: '', confirmation: '' });
+    const warmup = useForm({
+        account_started_at: sendGridWarmup.account_started_at ?? '',
+        warmup_started_at: sendGridWarmup.warmup_started_at?.slice(0, 10) ?? '',
+        ip_type: sendGridWarmup.ip_type ?? '',
+        native_ip_warmup_confirmed: sendGridWarmup.native_warmup_confirmed,
+        paused: Boolean(sendGridWarmup.paused_at),
+        pause_reason: sendGridWarmup.pause_reason ?? '',
+    });
     const { flash, errors } = usePage<SharedData>().props;
     return (
         <Workspace title={company.name} subtitle="Company status, membership and delivery setup.">
@@ -63,6 +95,69 @@ export default function Company({
                         <VerifyIdentity companyId={company.id} identity={i} />
                     </div>
                 ))}
+            </Panel>
+            <Panel
+                title="SendGrid warm-up"
+                description="Dispatch raises the company’s daily maximum in stages. Workspace users cannot set or bypass the limit."
+            >
+                <div className="mb-4 rounded-lg border p-4 text-sm">
+                    <p className="font-medium">{sendGridWarmup.paused_at ? 'Live sending is paused' : sendGridWarmup.configured ? `Warm-up stage ${sendGridWarmup.stage_number} of ${sendGridWarmup.stage_count}` : 'Live sending is held until warm-up is configured'}</p>
+                    <p className="mt-1 text-muted-foreground">
+                        {sendGridWarmup.warmup_started_at ? `Ramp day ${sendGridWarmup.warmup_day}.` : 'The first live submission starts the ramp at its lowest stage.'}
+                        {' · '}
+                        {sendGridWarmup.daily_used.toLocaleString()} of {sendGridWarmup.daily_limit?.toLocaleString() ?? '—'} daily submissions reserved today.
+                    </p>
+                    {sendGridWarmup.next_stage_day !== null && <p className="mt-1 text-muted-foreground">Next stage starts on ramp day {sendGridWarmup.next_stage_day + 1}, if the ramp is not paused.</p>}
+                    {sendGridWarmup.configuration_error && <p className="mt-2 text-amber-700 dark:text-amber-400">{sendGridWarmup.configuration_error}</p>}
+                    <p className="mt-3 text-muted-foreground">Current progression: {sendGridWarmup.stages.map((stage) => `${stage.daily_limit.toLocaleString()}/day from day ${stage.day + 1}`).join(' · ')}. This is Dispatch’s conservative policy, not a SendGrid-published schedule.</p>
+                </div>
+                <form
+                    className="grid max-w-3xl gap-4 md:grid-cols-2"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        warmup.patch(`${base}/sendgrid-warmup`);
+                    }}
+                >
+                    <div>
+                        <Label htmlFor="sendgrid-account-started">SendGrid account active since (optional)</Label>
+                        <Input id="sendgrid-account-started" type="date" value={warmup.data.account_started_at} onChange={(event) => warmup.setData('account_started_at', event.target.value)} />
+                        <p className="mt-1 text-xs text-muted-foreground">For reference only. Account age does not skip the Dispatch ramp.</p>
+                    </div>
+                    <div>
+                        <Label htmlFor="sendgrid-ip-type">SendGrid sending IP</Label>
+                        <select id="sendgrid-ip-type" className="bg-background w-full rounded-md border px-3 py-2 text-sm" value={warmup.data.ip_type} onChange={(event) => warmup.setData('ip_type', event.target.value)}>
+                            <option value="">Choose account type</option>
+                            <option value="shared">Shared IP pool (Trial or Essentials)</option>
+                            <option value="dedicated">Dedicated IP</option>
+                        </select>
+                    </div>
+                    <div>
+                        <Label htmlFor="sendgrid-warmup-start">Ramp started on</Label>
+                        <Input id="sendgrid-warmup-start" type="date" value={warmup.data.warmup_started_at} onChange={(event) => warmup.setData('warmup_started_at', event.target.value)} />
+                        <p className="mt-1 text-xs text-muted-foreground">Leave blank for a new account; Dispatch starts day one when the first live email is submitted. Backdate only after reviewing real sending history.</p>
+                    </div>
+                    {warmup.data.ip_type === 'dedicated' && <div className="space-y-2">
+                        <label className="flex items-center gap-2 text-sm font-medium">
+                            <input type="checkbox" checked={warmup.data.native_ip_warmup_confirmed} onChange={(event) => warmup.setData('native_ip_warmup_confirmed', event.target.checked)} />
+                            SendGrid’s dedicated IP warm-up is configured
+                        </label>
+                        <p className="text-xs text-muted-foreground">Check this after enabling or confirming IP warm-up in SendGrid.</p>
+                    </div>}
+                    <div className="space-y-2">
+                        <label className="flex items-center gap-2 text-sm font-medium">
+                            <input type="checkbox" checked={warmup.data.paused} onChange={(event) => warmup.setData('paused', event.target.checked)} />
+                            Pause live SendGrid sending
+                        </label>
+                        {warmup.data.paused && <div><Label htmlFor="sendgrid-pause-reason">Reason</Label><Input id="sendgrid-pause-reason" value={warmup.data.pause_reason} onChange={(event) => warmup.setData('pause_reason', event.target.value)} required /></div>}
+                    </div>
+                    <div className="md:col-span-2">
+                        <Errors errors={warmup.errors} />
+                        <Button disabled={warmup.processing}>Save warm-up settings</Button>
+                    </div>
+                </form>
+                <p className="mt-4 text-xs text-muted-foreground">
+                    The daily maximum is shared across campaigns. Dispatch reserves each submission before contacting SendGrid, including uncertain attempts, so retries cannot exceed the limit. SendGrid may apply additional account-specific restrictions. Shared IP plans use SendGrid-managed warmed pools; dedicated IPs need SendGrid’s own IP warm-up as well.
+                </p>
             </Panel>
             <Panel title="Company profile">
                 <form

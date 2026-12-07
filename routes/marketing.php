@@ -30,16 +30,19 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
     Route::patch('email-branding', [ContentController::class, 'branding']);
     Route::get('starter-previews/{starter}', [ContentController::class, 'starterPreview'])->whereNumber('starter');
     Route::get('contacts', [C::class, 'index']);
+    Route::get('contacts/export', [C::class, 'export']);
     Route::post('contacts', [C::class, 'store']);
     Route::post('contacts/bulk', [C::class, 'bulk']);
     Route::post('contacts/{contact}/restore', [C::class, 'restore']);
     Route::get('contacts/{contact}', [C::class, 'show']);
     Route::patch('contacts/{contact}', [C::class, 'update']);
     Route::post('contacts/{contact}/eligibility', [C::class, 'eligibility']);
+    Route::post('contacts/{contact}/resubscribe', [C::class, 'resubscribe']);
     Route::post('contacts/{contact}/suppress', [C::class, 'suppress']);
     Route::get('audiences', [A::class, 'index']);
     Route::post('lists', [A::class, 'listStore']);
     Route::get('lists/{list}', [A::class, 'show']);
+    Route::get('lists/{list}/export', [A::class, 'export']);
     Route::patch('lists/{list}', [A::class, 'listUpdate']);
     Route::post('lists/{list}/archive', [A::class, 'listArchive']);
     Route::post('lists/{list}/restore', [A::class, 'listRestore']);
@@ -54,6 +57,7 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
     Route::post('imports/{import}/start', [I::class, 'start']);
     Route::get('imports/{import}/errors', [I::class, 'errors']);
     Route::get('suppressions', [SuppressionController::class, 'index']);
+    Route::get('suppressions/export', [SuppressionController::class, 'export']);
     Route::post('suppressions/imports', [SuppressionController::class, 'upload'])->middleware('throttle:10,1');
     Route::get('suppressions/imports/{import}', [SuppressionController::class, 'show']);
     Route::post('suppressions/imports/{import}/start', [SuppressionController::class, 'start']);
@@ -98,6 +102,7 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
     Route::delete('campaigns/{campaign}', [$c, 'delete']);
     Route::post('campaigns/{campaign}/prepare-test', [$c, 'prepareTest'])->middleware('throttle:10,1');
     Route::post('campaigns/{campaign}/duplicate', [$c, 'duplicate']);
+    Route::post('campaigns/{campaign}/send-to-remaining', [$c, 'sendToRemaining']);
     Route::get('campaigns/{campaign}/preview', [$c, 'preview']);
     Route::get('campaigns/{campaign}/recipients/{recipient}/unsubscribe', [$c, 'unsubscribe']);
     Route::get('audience-preview', [$c, 'audience']);

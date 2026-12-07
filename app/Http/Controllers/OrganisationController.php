@@ -86,12 +86,27 @@ class OrganisationController extends Controller
         return back()->with('success', 'Subscription page settings saved.');
     }
 
+    public function updateCampaignLimits(Request $r, Organisation $organisation)
+    {
+        Gate::authorize('update', $organisation);
+        $platformMaximum = max(1, (int) config('dispatch.max_recipients'));
+        $data = $r->validate([
+            'max_campaign_recipients' => ['nullable', 'integer', 'min:1', 'max:'.$platformMaximum],
+        ]);
+        $organisation->forceFill(['max_campaign_recipients' => $data['max_campaign_recipients'] ?? null])->save();
+        AuditLog::record('organisation.campaign_limits_updated', $organisation->id, [
+            'max_campaign_recipients' => $organisation->max_campaign_recipients,
+        ]);
+
+        return back()->with('success', 'Campaign limits saved. Changes apply to new campaigns.');
+    }
+
     public function show(Request $r, Organisation $organisation)
     {
         Gate::authorize('view', $organisation);
         $owner = Gate::allows('manageMembers', $organisation);
 
-        return Inertia::render('organisation-settings', ['organisation' => ['id' => $organisation->id, 'name' => $organisation->name, 'website' => $organisation->website, 'postal_address' => $organisation->postal_address, 'email_branding' => $organisation->email_branding, 'workspace_branding' => $organisation->workspace_branding, 'tracking' => ['open' => (bool) $organisation->open_tracking_enabled, 'click' => (bool) $organisation->click_tracking_enabled, 'reviewed_at' => $organisation->tracking_reviewed_at], 'public_subscriptions_enabled' => (bool) $organisation->public_subscriptions_enabled, 'privacy_policy_url' => $organisation->privacy_policy_url], 'canUpdate' => Gate::allows('update', $organisation), 'canManageMembers' => $owner, 'members' => $owner ? $organisation->members()->get()->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'role' => $u->pivot->role]) : [], 'invitations' => $owner ? DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']) : []]);
+        return Inertia::render('organisation-settings', ['organisation' => ['id' => $organisation->id, 'name' => $organisation->name, 'website' => $organisation->website, 'postal_address' => $organisation->postal_address, 'email_branding' => $organisation->email_branding, 'workspace_branding' => $organisation->workspace_branding, 'max_campaign_recipients' => $organisation->max_campaign_recipients, 'platform_max_campaign_recipients' => max(1, (int) config('dispatch.max_recipients')), 'tracking' => ['open' => (bool) $organisation->open_tracking_enabled, 'click' => (bool) $organisation->click_tracking_enabled, 'reviewed_at' => $organisation->tracking_reviewed_at], 'public_subscriptions_enabled' => (bool) $organisation->public_subscriptions_enabled, 'privacy_policy_url' => $organisation->privacy_policy_url], 'canUpdate' => Gate::allows('update', $organisation), 'canManageMembers' => $owner, 'members' => $owner ? $organisation->members()->get()->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'role' => $u->pivot->role]) : [], 'invitations' => $owner ? DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']) : []]);
     }
 
     public function invite(Request $r, Organisation $organisation)

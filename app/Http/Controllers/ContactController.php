@@ -7,8 +7,10 @@ use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use App\Models\Contact;
 use App\Models\EligibilityRecord;
+use App\Models\MailingList;
 use App\Models\Organisation;
 use App\Models\Suppression;
+use App\Services\CsvExportService;
 use App\Services\EligibilityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -18,9 +20,8 @@ use Inertia\Inertia;
 
 class ContactController extends Controller
 {
-    public function index(Request $r, Organisation $organisation)
+    private function contactsQuery(Request $r, Organisation $organisation)
     {
-        Gate::authorize('view', $organisation);
         $d = $r->validate(['search' => 'nullable|string|max:120', 'eligibility' => 'nullable|string|max:40', 'sort' => 'nullable|in:email,created_at,first_name', 'view' => 'nullable|in:active,archived,trash']);
         $view = $d['view'] ?? 'active';
         $q = Contact::query()->where('organisation_id', $organisation->id);
@@ -30,14 +31,54 @@ class ContactController extends Controller
             $q->whereNull('deleted_at')->where('status', $view === 'archived' ? 'archived' : 'active');
         }
         if ($s = $d['search'] ?? null) {
-            $q->where(fn ($q) => $q->where('email', 'like', "%$s%")->orWhere('first_name', 'like', "%$s%")->orWhere('last_name', 'like', "%$s%"));
-        }foreach (['eligibility'] as $key) {
-            if ($v = $d[$key] ?? null) {
-                $q->where($key, $v);
-            }
+            $q->where(fn ($q) => $q->where('email', 'like', "%$s%")
+                ->orWhere('first_name', 'like', "%$s%")
+                ->orWhere('last_name', 'like', "%$s%")
+                ->orWhere('company_name', 'like', "%$s%"));
+        }
+        if ($v = $d['eligibility'] ?? null) {
+            $q->where('eligibility', $v);
         }
 
+        return [$q, $d, $view];
+    }
+
+    public function index(Request $r, Organisation $organisation)
+    {
+        Gate::authorize('view', $organisation);
+        [$q, $d, $view] = $this->contactsQuery($r, $organisation);
+
         return Inertia::render('contacts', ['company' => $organisation, 'contacts' => $q->orderBy($d['sort'] ?? 'created_at', 'desc')->paginate(20)->withQueryString(), 'filters' => [...$d, 'view' => $view], 'view' => $view, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'stats' => ['total' => Contact::where('organisation_id', $organisation->id)->count(), 'eligible' => app(EligibilityService::class)->query($organisation->id)->count(), 'suppressed' => Suppression::where('organisation_id', $organisation->id)->count()]]);
+    }
+
+    public function export(Request $r, Organisation $organisation)
+    {
+        Gate::authorize('manageCampaigns', $organisation);
+        [$query] = $this->contactsQuery($r, $organisation);
+        $data = $r->validate(['ids' => 'sometimes|array|min:1|max:500', 'ids.*' => 'integer', 'all_matching' => 'sometimes|boolean']);
+        $allMatching = (bool) ($data['all_matching'] ?? false);
+        abort_unless($allMatching || ! empty($data['ids']), 422, 'Choose contacts to export, or select all matching contacts.');
+        if (! $allMatching) {
+            $query->whereIn('id', $data['ids']);
+            abort_unless($query->count() === count(array_unique($data['ids'])), 404);
+        }
+        $query->with('lists:id,name')->orderBy('id');
+
+        return response()->streamDownload(function () use ($query) {
+            $out = fopen('php://output', 'w');
+            $csv = app(CsvExportService::class);
+            fputcsv($out, ['Email', 'First name', 'Last name', 'Company', 'Telephone', 'Status', 'Eligibility', 'Source', 'Lists']);
+            $query->chunkById(500, function ($contacts) use ($out, $csv) {
+                foreach ($contacts as $contact) {
+                    fputcsv($out, array_map($csv->cell(...), [
+                        $contact->email, $contact->first_name, $contact->last_name, $contact->company_name,
+                        $contact->telephone, $contact->status, $contact->eligibility, $contact->source,
+                        $contact->lists->pluck('name')->implode('; '),
+                    ]));
+                }
+            });
+            fclose($out);
+        }, 'contacts-'.now()->format('Y-m-d').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
     private function data(Request $r, Organisation $o, ?Contact $c = null): array
@@ -81,7 +122,7 @@ class ContactController extends Controller
                 && (! $suppression || $record->recorded_at->gt($suppression->created_at)))->pluck('mailingList.name')->unique()->values()
             : collect();
 
-        return Inertia::render('contact-detail', ['company' => $organisation, 'contact' => $contact, 'eligible' => app(EligibilityService::class)->eligible($contact), 'eligibleLists' => $eligibleLists, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'canPrivacy' => Gate::allows('update', $organisation), 'evidence' => EligibilityRecord::with('mailingList:id,name')->where('organisation_id', $organisation->id)->where('contact_id', $contact->id)->latest('id')->get(), 'suppression' => $suppression, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->contact_id', $contact->id)->latest('id')->limit(40)->get()]);
+        return Inertia::render('contact-detail', ['company' => $organisation, 'contact' => $contact, 'eligible' => app(EligibilityService::class)->eligible($contact), 'eligibleLists' => $eligibleLists, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'canPrivacy' => Gate::allows('update', $organisation), 'evidence' => EligibilityRecord::with('mailingList:id,name')->where('organisation_id', $organisation->id)->where('contact_id', $contact->id)->latest('id')->get(), 'suppression' => $suppression, 'resubscribeLists' => $suppression?->reason === 'unsubscribed' ? MailingList::where('organisation_id', $organisation->id)->whereNull('archived_at')->get(['id', 'name']) : [], 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->contact_id', $contact->id)->latest('id')->limit(40)->get()]);
     }
 
     public function update(Request $r, Organisation $organisation, Contact $contact)
@@ -116,6 +157,22 @@ class ContactController extends Controller
         app(EligibilityService::class)->record($contact, $d);
 
         return back()->with('success', 'Eligibility evidence recorded.');
+    }
+
+    public function resubscribe(Request $r, Organisation $organisation, Contact $contact)
+    {
+        Gate::authorize('manageCampaigns', $organisation);
+        abort_unless($contact->organisation_id === $organisation->id, 404);
+        $data = $r->validate([
+            'mailing_list_id' => ['required', 'integer', Rule::exists('mailing_lists', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')->whereNull('deleted_at')],
+            'evidence' => 'required|string|min:10|max:4000',
+            'method' => 'required|string|max:255',
+            'policy_version' => 'nullable|string|max:120',
+            'confirmed' => 'accepted',
+        ]);
+        app(EligibilityService::class)->resubscribeForList($contact, (int) $data['mailing_list_id'], $data);
+
+        return back()->with('success', 'New consent recorded for this list. The company-wide unsubscribe remains in place for other lists.');
     }
 
     public function suppress(Request $r, Organisation $organisation, Contact $contact)

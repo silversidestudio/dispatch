@@ -5,6 +5,7 @@ use App\Jobs\DeliverRecipient;
 use App\Jobs\PumpCampaigns;
 use App\Jobs\QueueCampaignRecipients;
 use App\Models\Campaign;
+use App\Models\CampaignRecipient;
 use App\Models\Contact;
 use App\Models\DeliveryAttempt;
 use App\Models\DeliveryEvent;
@@ -12,6 +13,7 @@ use App\Models\MailingList;
 use App\Models\SendingIdentity;
 use App\Models\User;
 use App\Services\AudienceService;
+use App\Services\CampaignRecipientLimit;
 use App\Services\CampaignService;
 use App\Services\EligibilityService;
 use App\Services\EmailContentService;
@@ -22,7 +24,7 @@ function preparedCampaign(): array
 {
     $u = User::factory()->create();
     $o = workspaceFor($u);
-    $o->update(['postal_address' => '1 Example Street, London']);
+    $o->forceFill(['postal_address' => '1 Example Street, London', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
     $l = MailingList::create(['organisation_id' => $o->id, 'name' => 'Newsletter']);
     foreach (['success@example.test', 'temporary@example.test', 'permanent@example.test', 'unknown@example.test'] as $email) {
         $c = contactFor($o, $email);
@@ -32,7 +34,7 @@ function preparedCampaign(): array
         }
     }
     $i = SendingIdentity::create(['organisation_id' => $o->id, 'name' => 'Example sender', 'email' => 'sender@example.test', 'domain' => 'example.test']);
-    $c = Campaign::create(['organisation_id' => $o->id, 'created_by' => $u->id, 'name' => 'Campaign', 'subject' => 'News', 'html' => '<h1>Hello {{first_name}}</h1><p>{{sender_address}}</p><a href="{{unsubscribe_url}}">Unsubscribe</a>', 'text_body' => 'News. Unsubscribe: {{unsubscribe_url}}', 'sending_identity_id' => $i->id, 'audience_type' => 'list', 'audience_id' => $l->id, 'status' => 'draft']);
+    $c = Campaign::create(['organisation_id' => $o->id, 'created_by' => $u->id, 'name' => 'Campaign', 'subject' => 'News', 'html' => '<h1>Hello {{first_name}}</h1><p>{{sender_address}}</p><a href="{{unsubscribe_url}}">Unsubscribe</a>', 'text_body' => 'News. Unsubscribe: {{unsubscribe_url}}', 'sending_identity_id' => $i->id, 'audience_type' => 'list', 'audience_id' => $l->id, 'pacing_batch_size' => 1000, 'status' => 'draft']);
 
     return [$u, $o, $c];
 }
@@ -90,8 +92,86 @@ it('builds audience snapshots in resumable batches and queues recipients in imme
     (new QueueCampaignRecipients($campaign->id))->handle();
     Queue::assertPushed(DeliverRecipient::class, 3);
 });
+it('assigns live recipients to fixed-size pacing waves during the background snapshot', function () {
+    Queue::fake();
+    [$user, $organisation, $campaign] = preparedCampaign();
+    $campaign->update([
+        'status' => 'scheduled',
+        'delivery_mode' => 'sendgrid_live',
+        'pacing_batch_size' => 2,
+        'recipient_snapshot_status' => 'building',
+        'recipient_snapshot_max_contact_id' => Contact::where('organisation_id', $organisation->id)->max('id'),
+        'snapshot' => [
+            'delivery_mode' => 'sendgrid_live',
+            'pacing' => ['batch_size' => 2, 'interval_hours' => 7],
+            'audience' => ['type' => 'list', 'id' => $campaign->audience_id, 'rules' => null],
+        ],
+    ]);
+
+    buildCampaignRecipientSnapshot($campaign);
+
+    expect($campaign->recipients()->orderBy('id')->pluck('pacing_batch')->all())->toBe([1, 1, 2]);
+});
+it('uses the configured platform interval after a live pacing wave finishes', function () {
+    Queue::fake();
+    config(['dispatch.campaign_queue.pacing_interval_hours' => 3]);
+    [$user, $organisation, $campaign] = preparedCampaign();
+    $campaign->update([
+        'status' => 'processing',
+        'delivery_mode' => 'sendgrid_live',
+        'pacing_batch_size' => 1,
+        'pacing_current_batch' => 1,
+        'recipient_snapshot_status' => 'complete',
+        'recipient_snapshot_eligible' => 2,
+        'snapshot' => ['delivery_mode' => 'sendgrid_live', 'pacing' => ['batch_size' => 1, 'interval_hours' => 3]],
+    ]);
+    $current = CampaignRecipient::create(['organisation_id' => $organisation->id, 'campaign_id' => $campaign->id, 'contact_id' => null, 'email' => 'sent@example.test', 'personalisation' => [], 'status' => 'accepted', 'pacing_batch' => 1]);
+    $next = CampaignRecipient::create(['organisation_id' => $organisation->id, 'campaign_id' => $campaign->id, 'contact_id' => null, 'email' => 'later@example.test', 'personalisation' => [], 'status' => 'pending', 'pacing_batch' => 2]);
+
+    (new QueueCampaignRecipients($campaign->id))->handle();
+    expect(abs($campaign->fresh()->pacing_next_batch_at->diffInSeconds(now()->addHours(3), false)))->toBeLessThanOrEqual(1)
+        ->and($next->fresh()->queue_reserved_at)->toBeNull();
+
+    $this->travel(3)->hours();
+    $this->travel(2)->seconds();
+    (new QueueCampaignRecipients($campaign->id))->handle();
+    expect($campaign->fresh()->pacing_current_batch)->toBe(2)
+        ->and($campaign->fresh()->pacing_next_batch_at)->toBeNull()
+        ->and($next->fresh()->queue_reserved_at)->not->toBeNull();
+});
+it('requires an allowed batch size for live SendGrid campaigns', function () {
+    [, , $campaign] = preparedCampaign();
+    $campaign->update([
+        'delivery_mode' => 'sendgrid_live',
+        'pacing_batch_size' => null,
+        'recipient_snapshot_eligible' => 1,
+        'snapshot' => ['delivery_mode' => 'sendgrid_live', 'pacing' => ['batch_size' => null]],
+    ]);
+
+    expect(app(CampaignService::class)->snapshotErrors($campaign->fresh()))
+        ->toContain('Choose a SendGrid batch size before sending this campaign.');
+});
+it('applies the workspace recipient cap and freezes it into a scheduled campaign', function () {
+    [, $organisation, $campaign] = preparedCampaign();
+    config(['dispatch.max_recipients' => 65000]);
+    $organisation->forceFill(['max_campaign_recipients' => 2])->save();
+    $campaign->update([
+        'status' => 'scheduled',
+        'recipient_snapshot_status' => 'complete',
+        'recipient_snapshot_eligible' => 3,
+        'snapshot' => ['delivery_mode' => 'simulation', 'recipient_limit' => 2],
+    ]);
+
+    expect(app(CampaignService::class)->snapshotErrors($campaign->fresh()))
+        ->toContain('This audience is over this workspace’s 2-recipient campaign limit.')
+        ->and(app(CampaignRecipientLimit::class)->forCampaign($campaign->fresh()))->toBe(2);
+
+    $organisation->forceFill(['max_campaign_recipients' => 1])->save();
+    expect(app(CampaignRecipientLimit::class)->forCampaign($campaign->fresh()))->toBe(2);
+});
 it('schedules native campaigns directly from draft without synchronously counting the audience', function () {
     Queue::fake();
+    config(['dispatch.campaign_queue.pacing_interval_hours' => 5]);
     [$user, $organisation, $campaign] = preparedCampaign();
     $audience = Mockery::mock(AudienceService::class);
     $audience->shouldNotReceive('query');
@@ -101,6 +181,7 @@ it('schedules native campaigns directly from draft without synchronously countin
     $service->schedule($campaign->fresh(), now());
 
     expect($campaign->fresh()->status)->toBe('scheduled')
+        ->and($campaign->fresh()->snapshot['pacing']['interval_hours'])->toBe(5)
         ->and($campaign->fresh()->recipient_snapshot_status)->toBe('building')
         ->and($campaign->fresh()->recipient_snapshot_processed)->toBe(0)
         ->and($campaign->recipients()->count())->toBe(0);

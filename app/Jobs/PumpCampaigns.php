@@ -47,6 +47,7 @@ class PumpCampaigns implements ShouldQueue
         $campaigns = Campaign::whereIn('status', ['scheduled', 'processing'])
             ->where('scheduled_at', '<=', now())
             ->where('recipient_snapshot_status', 'complete')
+            ->where('pacing_assignment_status', 'complete')
             ->whereIn('organisation_id', Organisation::where('status', 'active')->select('id'))
             ->orderBy('id')
             ->limit(50)

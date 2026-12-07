@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Errors, Panel, Workspace } from '@/components/workspace';
 import { contactFieldLabel, eligibilityLabel } from '@/lib/labels';
 import { Link, router, useForm } from '@inertiajs/react';
-import { Check, ShieldBan } from 'lucide-react';
+import { Check, Download, ShieldBan } from 'lucide-react';
 import { useState } from 'react';
 export default function Contacts({
     company,
@@ -31,6 +31,17 @@ export default function Contacts({
         view,
     });
     const [ids, setIds] = useState<number[]>([]);
+    const [allMatchingSelected, setAllMatchingSelected] = useState(false);
+    const exportContacts = (allMatching = allMatchingSelected) => {
+        const params = new URLSearchParams();
+        Object.entries(search.data).forEach(([key, value]) => {
+            if (value && key !== 'view') params.set(key, String(value));
+        });
+        params.set('view', view);
+        if (allMatching) params.set('all_matching', '1');
+        else ids.forEach((id) => params.append('ids[]', String(id)));
+        window.location.href = `${base}/contacts/export?${params.toString()}`;
+    };
     const sectionTitle = { active: 'Active contacts', archived: 'Archived contacts', trash: 'Recently deleted contacts' }[view];
     const sectionDescription = {
         active: 'Contacts available in this workspace. Eligibility and suppression are checked separately before campaign sending.',
@@ -43,8 +54,14 @@ export default function Contacts({
             subtitle={`${company.name} · Viewing: ${{ active: 'Active contacts', archived: 'Archived contacts', trash: 'Recently deleted contacts' }[view]} · Eligibility shows whether a contact can be included in a campaign.`}
             actions={
                 <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" asChild><Link href={base + '/imports'}>CSV imports</Link></Button>
-                    <Button variant="outline" asChild><Link href={base + '/suppressions'}><ShieldBan aria-hidden="true" /> Suppressed addresses</Link></Button>
+                    <Button variant="outline" asChild>
+                        <Link href={base + '/imports'}>CSV imports</Link>
+                    </Button>
+                    <Button variant="outline" asChild>
+                        <Link href={base + '/suppressions'}>
+                            <ShieldBan aria-hidden="true" /> Suppressed addresses
+                        </Link>
+                    </Button>
                 </div>
             }
         >
@@ -58,7 +75,11 @@ export default function Contacts({
                             variant={view === tab ? 'default' : 'outline'}
                             aria-pressed={view === tab}
                             className={view === tab ? 'ring-primary ring-2 ring-offset-2' : ''}
-                            onClick={() => router.get(base + '/contacts', { ...search.data, view: tab }, { preserveState: true })}
+                            onClick={() => {
+                                setIds([]);
+                                setAllMatchingSelected(false);
+                                router.get(base + '/contacts', { ...search.data, view: tab }, { preserveState: true });
+                            }}
                         >
                             {view === tab && <Check aria-hidden="true" />}
                             {{ active: 'Active', archived: 'Archived', trash: 'Recently deleted' }[tab]}
@@ -69,6 +90,8 @@ export default function Contacts({
                     className="mb-5 grid gap-3 sm:grid-cols-3"
                     onSubmit={(e) => {
                         e.preventDefault();
+                        setIds([]);
+                        setAllMatchingSelected(false);
                         search.get(base + '/contacts');
                     }}
                 >
@@ -102,7 +125,10 @@ export default function Contacts({
                     </div>
                 </form>
                 {canManage && ids.length > 0 && (
-                    <div className="mb-4 flex gap-3">
+                    <div className="mb-4 flex flex-wrap gap-3">
+                        <Button variant="outline" onClick={() => exportContacts()}>
+                            <Download aria-hidden="true" /> Export selected
+                        </Button>
                         {view === 'active' && (
                             <Button
                                 variant="outline"
@@ -156,6 +182,34 @@ export default function Contacts({
                         )}
                     </div>
                 )}
+                {canManage && (
+                    <div className="mb-4 flex flex-wrap items-center gap-3">
+                        {!allMatchingSelected ? (
+                            <Button
+                                variant="outline"
+                                disabled={!contacts.total}
+                                onClick={() => {
+                                    setAllMatchingSelected(true);
+                                    setIds([]);
+                                }}
+                            >
+                                Select all matching ({contacts.total.toLocaleString()})
+                            </Button>
+                        ) : (
+                            <>
+                                <span className="text-sm" role="status">
+                                    All {contacts.total.toLocaleString()} matching contacts selected.
+                                </span>
+                                <Button variant="outline" onClick={() => exportContacts()}>
+                                    <Download aria-hidden="true" /> Export selected
+                                </Button>
+                                <Button variant="ghost" onClick={() => setAllMatchingSelected(false)}>
+                                    Clear selection
+                                </Button>
+                            </>
+                        )}
+                    </div>
+                )}
                 <div className="overflow-auto">
                     <table className="w-full text-left text-sm">
                         <thead>
@@ -165,7 +219,10 @@ export default function Contacts({
                                         <input
                                             type="checkbox"
                                             aria-label="Select page"
-                                            checked={!!contacts.data.length && contacts.data.every((c) => ids.includes(c.id))}
+                                            checked={
+                                                allMatchingSelected || (!!contacts.data.length && contacts.data.every((c) => ids.includes(c.id)))
+                                            }
+                                            disabled={allMatchingSelected}
                                             onChange={(e) => setIds(e.target.checked ? contacts.data.map((c) => c.id) : [])}
                                         />
                                     )}
@@ -185,7 +242,8 @@ export default function Contacts({
                                             <input
                                                 type="checkbox"
                                                 aria-label={`Select ${c.email}`}
-                                                checked={ids.includes(c.id)}
+                                                checked={allMatchingSelected || ids.includes(c.id)}
+                                                disabled={allMatchingSelected}
                                                 onChange={(e) => setIds(e.target.checked ? [...ids, c.id] : ids.filter((id) => id !== c.id))}
                                             />
                                         )}

@@ -8,10 +8,12 @@ use App\Models\Organisation;
 use App\Models\Suppression;
 use App\Models\SuppressionImport;
 use App\Models\SuppressionImportRow;
+use App\Services\CsvExportService;
 use App\Services\SuppressionImportService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
 class SuppressionController extends Controller
@@ -19,15 +21,53 @@ class SuppressionController extends Controller
     public function index(Request $request, Organisation $organisation)
     {
         Gate::authorize('view', $organisation);
+        $data = $request->validate(['search' => 'nullable|string|max:120', 'reason' => 'nullable|string|max:40']);
+        $query = Suppression::where('organisation_id', $organisation->id);
+        if ($search = $data['search'] ?? '') {
+            $query->where(fn ($q) => $q->where('email', 'like', "%$search%")
+                ->orWhere('reason', 'like', "%$search%")
+                ->orWhere('evidence', 'like', "%$search%"));
+        }
+        if ($reason = $data['reason'] ?? '') {
+            $query->where('reason', $reason);
+        }
 
         return Inertia::render('suppressions', [
             'company' => $organisation,
-            'suppressions' => Suppression::where('organisation_id', $organisation->id)->latest('id')->paginate(25)->withQueryString(),
+            'suppressions' => $query->latest('id')->paginate(25)->withQueryString(),
+            'filters' => $data,
             'imports' => SuppressionImport::where('organisation_id', $organisation->id)->latest('id')->limit(10)->get(),
             'total' => Suppression::where('organisation_id', $organisation->id)->count(),
             'maxRows' => (int) config('dispatch.import_max_rows', 25000),
             'canManage' => Gate::allows('manageCampaigns', $organisation),
         ]);
+    }
+
+    public function export(Request $request, Organisation $organisation)
+    {
+        Gate::authorize('manageCampaigns', $organisation);
+        $data = $request->validate(['search' => 'nullable|string|max:120', 'reason' => 'nullable|string|max:40']);
+        $query = Suppression::where('organisation_id', $organisation->id);
+        if ($search = $data['search'] ?? '') {
+            $query->where(fn ($q) => $q->where('email', 'like', "%$search%")
+                ->orWhere('reason', 'like', "%$search%")
+                ->orWhere('evidence', 'like', "%$search%"));
+        }
+        if ($reason = $data['reason'] ?? '') {
+            $query->where('reason', $reason);
+        }
+
+        return response()->streamDownload(function () use ($query) {
+            $out = fopen('php://output', 'w');
+            $csv = app(CsvExportService::class);
+            fputcsv($out, ['Email', 'Reason', 'Evidence', 'Added']);
+            $query->orderBy('id')->chunkById(500, function ($rows) use ($out, $csv) {
+                foreach ($rows as $row) {
+                    fputcsv($out, array_map($csv->cell(...), [$row->email, $row->reason, $row->evidence, $row->created_at?->toISOString()]));
+                }
+            });
+            fclose($out);
+        }, 'suppressed-addresses-'.now()->format('Y-m-d').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
     public function upload(Request $request, Organisation $organisation)
@@ -91,7 +131,7 @@ class SuppressionController extends Controller
         $data = $request->validate(['email_column' => 'required|integer|min:0']);
         abort_unless($data['email_column'] < count($import->headers), 422, 'Choose a column from this CSV.');
         if ($import->processed > 0 && $import->email_column !== (int) $data['email_column']) {
-            throw \Illuminate\Validation\ValidationException::withMessages(['email_column' => 'This import has already started and must continue with its original email column.']);
+            throw ValidationException::withMessages(['email_column' => 'This import has already started and must continue with its original email column.']);
         }
 
         $import->update(['email_column' => $data['email_column'], 'status' => 'queued', 'failure' => null]);

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Jobs\BuildCampaignPacingBatches;
 use App\Jobs\BuildCampaignRecipientSnapshot;
 use App\Jobs\PumpCampaigns;
 use App\Models\AuditLog;
@@ -22,6 +23,7 @@ class CampaignService
     {
         $errors = [];
         $o = Organisation::findOrFail($c->organisation_id);
+        $recipientLimit = app(CampaignRecipientLimit::class)->forCampaign($c);
         $identity = SendingIdentity::where('organisation_id', $o->id)->find($c->sending_identity_id);
         if ($identity?->archived_at && ! $c->snapshot) {
             $identity = null;
@@ -42,6 +44,20 @@ class CampaignService
         }
         if (! str_contains($c->html, '{{sender_address}}')) {
             $errors[] = 'Add the company postal address to the email footer.';
+        }
+        if (($c->delivery_mode ?? 'sendgrid_live') === 'sendgrid_live' && ! in_array((int) $c->pacing_batch_size, Campaign::PACING_BATCH_SIZES, true)) {
+            $errors[] = 'Choose a SendGrid batch size before preparing this campaign.';
+        }
+        if ($c->single_wave_only && ! in_array((int) $c->pacing_batch_size, Campaign::PACING_BATCH_SIZES, true)) {
+            $errors[] = 'Choose a group size before limiting this campaign to one group.';
+        }
+        if (($c->delivery_mode ?? 'sendgrid_live') === 'sendgrid_live') {
+            $warmup = app(SendGridWarmupGuard::class);
+            if ($error = $warmup->configurationError($o)) {
+                $errors[] = $error;
+            } elseif (! in_array((int) $c->pacing_batch_size, $warmup->allowedBatchSizes($o), true)) {
+                $errors[] = 'Choose a batch size within the current automatic SendGrid warm-up stage.';
+            }
         }
         $errors = [...$errors, ...app(ProviderReadiness::class)->errors($c)];
         if (($c->snapshot['delivery_mode'] ?? $c->delivery_mode) === 'sendgrid_live' && (str_contains(strip_tags($c->snapshot['html'] ?? $c->html), 'Write your message here.') || str_contains(strip_tags($c->snapshot['html'] ?? $c->html), 'Your email headline'))) {
@@ -66,8 +82,8 @@ class CampaignService
         $pilot = app(SendGridPilotGuard::class);
         if ($eligible === 0) {
             $errors[] = 'No contacts in this audience are currently eligible. Review contact eligibility or choose another audience.';
-        }if ($eligible !== null && $eligible > config('dispatch.max_recipients')) {
-            $errors[] = 'This audience is over the '.number_format((int) config('dispatch.max_recipients')).'-contact limit. Narrow the audience or ask your platform administrator to review the limit.';
+        }if ($eligible !== null && $eligible > $recipientLimit) {
+            $errors[] = 'This audience is over this workspace’s '.number_format($recipientLimit).'-recipient campaign limit. Adjust the workspace limit or choose a smaller audience.';
         }
 
         return ['pilot' => ['enabled' => $pilot->enabled(), 'recipient_allowlist_enabled' => $pilot->recipientAllowlistEnabled(), 'daily_limit' => (int) config('dispatch.pilot.daily_limit')], 'errors' => $errors, 'total' => $all, 'eligible' => $eligible, 'excluded' => $all === null || $eligible === null ? null : $all - $eligible, 'provider' => $c->delivery_mode ?? 'simulation', 'sender_name' => $c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing', 'sender_email' => $c->snapshot['sender_email'] ?? $identity?->email ?? 'preview@example.test', 'sender' => ($c->snapshot['sender_name'] ?? $identity?->name ?? 'Missing').' <'.($c->snapshot['sender_email'] ?? $identity?->email ?? 'missing').'>', 'tracking' => ['open' => (bool) ($c->snapshot['open_tracking'] ?? $c->open_tracking), 'click' => (bool) ($c->snapshot['click_tracking'] ?? $c->click_tracking)], 'postal_address' => $c->snapshot['sender_address'] ?? $o->postal_address];
@@ -75,17 +91,31 @@ class CampaignService
 
     public function snapshotErrors(Campaign $campaign): array
     {
+        if (($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live' && ! in_array((int) ($campaign->snapshot['pacing']['batch_size'] ?? $campaign->pacing_batch_size), Campaign::PACING_BATCH_SIZES, true)) {
+            return ['Choose a SendGrid batch size before sending this campaign.'];
+        }
+        if (($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live') {
+            $organisation = Organisation::find($campaign->organisation_id);
+            if (! $organisation) {
+                return ['The company’s SendGrid warm-up settings are unavailable.'];
+            }
+            if ($error = app(SendGridWarmupGuard::class)->campaignBatchError($campaign, $organisation)) {
+                return [$error];
+            }
+        }
+
         if ($campaign->bi_list_id) {
             return [];
         }
 
         $errors = [];
         $eligible = (int) $campaign->recipient_snapshot_eligible;
+        $recipientLimit = app(CampaignRecipientLimit::class)->forCampaign($campaign);
         if ($eligible === 0) {
             $errors[] = 'No eligible contacts were found for this campaign.';
         }
-        if ($eligible > (int) config('dispatch.max_recipients')) {
-            $errors[] = 'This audience is over the '.number_format((int) config('dispatch.max_recipients')).'-contact limit.';
+        if ($eligible > $recipientLimit) {
+            $errors[] = 'This audience is over this workspace’s '.number_format($recipientLimit).'-recipient campaign limit.';
         }
 
         $pilot = app(SendGridPilotGuard::class);
@@ -129,6 +159,34 @@ class CampaignService
                 throw ValidationException::withMessages(['campaign' => 'Restore this campaign before scheduling it.']);
             }
             Organisation::whereKey($c->organisation_id)->lockForUpdate()->firstOrFail();
+            if ($c->campaign_series_id) {
+                $activeWave = Campaign::where('organisation_id', $c->organisation_id)
+                    ->where('campaign_series_id', $c->campaign_series_id)
+                    ->whereKeyNot($c->id)
+                    ->whereIn('status', ['scheduled', 'processing', 'paused'])
+                    ->exists();
+                if ($activeWave) {
+                    throw ValidationException::withMessages(['campaign' => 'Another wave in this series is still active. Finish or cancel it before scheduling this one.']);
+                }
+
+                $lastWaveSubmission = DB::table('delivery_attempts as previous_attempt')
+                    ->join('campaign_recipients as previous_recipient', 'previous_recipient.id', '=', 'previous_attempt.campaign_recipient_id')
+                    ->join('campaigns as previous_campaign', 'previous_campaign.id', '=', 'previous_recipient.campaign_id')
+                    ->where('previous_campaign.organisation_id', $c->organisation_id)
+                    ->where('previous_campaign.campaign_series_id', $c->campaign_series_id)
+                    ->where('previous_campaign.id', '!=', $c->id)
+                    ->whereIn('previous_campaign.delivery_mode', ['sendgrid_live', 'smtp_live'])
+                    ->whereIn('previous_attempt.outcome', ['accepted', 'submitting', 'uncertain'])
+                    ->whereNotNull('previous_attempt.finished_at')
+                    ->max('previous_attempt.finished_at');
+                if ($lastWaveSubmission) {
+                    $earliestNextWave = \Illuminate\Support\Carbon::parse($lastWaveSubmission)
+                        ->addHours(max(1, min(168, (int) config('dispatch.campaign_queue.pacing_interval_hours', 7))));
+                    if ($when < $earliestNextWave) {
+                        throw ValidationException::withMessages(['scheduled_at' => 'The next wave can be scheduled from '.$earliestNextWave->format('j M Y, H:i').' after the previous wave’s sending interval.']);
+                    }
+                }
+            }
             if (in_array($c->delivery_mode, ['sendgrid_live', 'smtp_live'], true)) {
                 if (! $confirmed) {
                     throw ValidationException::withMessages(['campaign' => 'Type SEND in the confirmation field to schedule this live campaign.']);
@@ -144,7 +202,8 @@ class CampaignService
                 'smtp_live' => 'smtp',
                 default => 'sendgrid',
             };
-            $c->snapshot = ['subject' => $c->subject, 'preview_text' => $c->preview_text, 'html' => app(EmailContentService::class)->clean($c->html), 'text_body' => $c->text_body, 'sender_name' => $identity->name, 'sender_email' => $identity->email, 'reply_to' => $c->reply_to ?: $identity->reply_to, 'sender_address' => $o->postal_address, 'provider' => $provider, 'delivery_mode' => $c->delivery_mode ?? 'simulation', 'open_tracking' => (bool) $c->open_tracking, 'click_tracking' => (bool) $c->click_tracking, 'unsubscribe_base' => rtrim(config('app.url'), '/'), 'notification_user_ids' => array_values(array_unique(array_filter([$c->created_by, auth()->id()])))];
+            $c->campaign_series_id ??= (string) \Illuminate\Support\Str::uuid();
+            $c->snapshot = ['subject' => $c->subject, 'preview_text' => $c->preview_text, 'html' => app(EmailContentService::class)->clean($c->html), 'text_body' => $c->text_body, 'sender_name' => $identity->name, 'sender_email' => $identity->email, 'reply_to' => $c->reply_to ?: $identity->reply_to, 'sender_address' => $o->postal_address, 'provider' => $provider, 'delivery_mode' => $c->delivery_mode ?? 'simulation', 'open_tracking' => (bool) $c->open_tracking, 'click_tracking' => (bool) $c->click_tracking, 'recipient_limit' => app(CampaignRecipientLimit::class)->forOrganisation($o), 'pacing' => ['batch_size' => $c->pacing_batch_size, 'interval_hours' => (int) config('dispatch.campaign_queue.pacing_interval_hours', 7)], 'single_wave_only' => (bool) $c->single_wave_only, 'campaign_series_id' => $c->campaign_series_id, 'series_excluded_at_snapshot' => 0, 'unsubscribe_base' => rtrim(config('app.url'), '/'), 'notification_user_ids' => array_values(array_unique(array_filter([$c->created_by, auth()->id()])))];
             $snapshot = $c->snapshot;
             if ($snapshot['provider'] === 'sendgrid') {
                 $snapshot['sendgrid_credential'] = $o->sendGridCredentialFingerprint();
@@ -172,6 +231,11 @@ class CampaignService
                 : (int) Contact::where('organisation_id', $c->organisation_id)->max('id');
             $c->recipient_snapshot_started_at = $c->bi_list_id ? null : now();
             $c->recipient_snapshot_finished_at = $c->bi_list_id ? now() : null;
+            $c->pacing_current_batch = 1;
+            $c->pacing_next_batch_at = null;
+            $c->pacing_assignment_cursor = 0;
+            $c->pacing_assignment_processed = 0;
+            $c->pacing_assignment_status = $c->bi_list_id && $c->pacing_batch_size ? 'building' : 'complete';
             if ($c->bi_list_id) {
                 $c->audience_count = $c->recipient_snapshot_eligible;
                 $snapshot['eligible_recipient_count'] = $c->recipient_snapshot_eligible;
@@ -181,6 +245,8 @@ class CampaignService
             AuditLog::record('campaign.scheduled', $c->organisation_id, ['campaign_id' => $c->id]);
             if (! $c->bi_list_id) {
                 BuildCampaignRecipientSnapshot::dispatch($c->id)->afterCommit();
+            } elseif ($c->pacing_batch_size) {
+                BuildCampaignPacingBatches::dispatch($c->id)->afterCommit();
             }
             PumpCampaigns::dispatch()->delay($when)->afterCommit();
         });

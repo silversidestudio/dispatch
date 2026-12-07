@@ -4,6 +4,7 @@ namespace App\Delivery;
 
 use App\Models\Organisation;
 use App\Services\SendGridPilotGuard;
+use App\Services\SendGridWarmupGuard;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 
@@ -23,7 +24,12 @@ final class SendGridDeliveryProvider implements DeliveryProvider
             throw new \RuntimeException('Live sending is disabled or unauthorised.');
         }
         if (! $m->sandbox) {
-            app(SendGridPilotGuard::class)->reserve($m->to, $m->idempotencyKey, $m->organisationId);
+            $pilot = app(SendGridPilotGuard::class);
+            if ($reason = $pilot->blockReason($m->to, $m->organisationId)) {
+                throw new \App\Exceptions\PilotSubmissionBlocked($reason);
+            }
+            app(SendGridWarmupGuard::class)->reserve($m->organisationId, $m->idempotencyKey);
+            $pilot->reserve($m->to, $m->idempotencyKey, $m->organisationId);
         }
         $payload = ['personalizations' => [['to' => [['email' => $m->to]], 'custom_args' => ['dispatch_attempt' => $m->idempotencyKey]]], 'from' => ['email' => $m->from, 'name' => $m->fromName], 'subject' => $m->subject, 'content' => [['type' => 'text/plain', 'value' => $m->text], ['type' => 'text/html', 'value' => $m->html]], 'mail_settings' => ['sandbox_mode' => ['enable' => $m->sandbox]], 'tracking_settings' => ['open_tracking' => ['enable' => $m->openTracking], 'click_tracking' => ['enable' => $m->clickTracking, 'enable_text' => $m->clickTracking], 'subscription_tracking' => ['enable' => false]], 'headers' => $m->headers];
         if ($m->replyTo) {
