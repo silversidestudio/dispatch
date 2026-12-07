@@ -15,7 +15,7 @@ class Organisation extends Model
 
     protected function casts(): array
     {
-        return ['sendgrid_api_key' => 'encrypted', 'sendgrid_webhook_key' => 'encrypted', 'email_branding' => 'array', 'workspace_branding' => 'array', 'open_tracking_enabled' => 'boolean', 'click_tracking_enabled' => 'boolean', 'tracking_reviewed_at' => 'datetime', 'public_subscriptions_enabled' => 'boolean', 'max_campaign_recipients' => 'integer', 'sendgrid_account_started_at' => 'date', 'sendgrid_native_warmup_confirmed_at' => 'datetime', 'sendgrid_warmup_started_at' => 'datetime', 'sendgrid_warmup_paused_at' => 'datetime', 'sendgrid_warmup_reviewed_at' => 'datetime'];
+        return ['sendgrid_api_key' => 'encrypted', 'sendgrid_webhook_key' => 'encrypted', 'email_branding' => 'array', 'workspace_branding' => 'array', 'open_tracking_enabled' => 'boolean', 'click_tracking_enabled' => 'boolean', 'tracking_reviewed_at' => 'datetime', 'public_subscriptions_enabled' => 'boolean', 'max_campaign_recipients' => 'integer', 'campaign_pacing_interval_hours' => 'integer', 'simulation_pacing_interval_minutes' => 'integer', 'sendgrid_account_started_at' => 'date', 'sendgrid_native_warmup_confirmed_at' => 'datetime', 'sendgrid_warmup_started_at' => 'datetime', 'sendgrid_warmup_paused_at' => 'datetime', 'sendgrid_warmup_reviewed_at' => 'datetime'];
     }
 
     public function sendGridCredentialFingerprint(): ?string

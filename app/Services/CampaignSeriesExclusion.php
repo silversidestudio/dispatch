@@ -9,8 +9,8 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 class CampaignSeriesExclusion
 {
     /**
-     * Exclude recipients already submitted, potentially submitted, or still
-     * in-flight in an earlier live wave in this campaign series.
+     * Exclude recipients already processed or still in-flight in an earlier
+     * campaign wave of the same delivery mode and company series.
      */
     public function apply(Builder $audience, Campaign $campaign): Builder
     {
@@ -20,7 +20,11 @@ class CampaignSeriesExclusion
             return $audience;
         }
 
-        return $audience->whereNotExists(function (QueryBuilder $query) use ($campaign, $seriesId) {
+        $modes = ($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'simulation'
+            ? ['simulation']
+            : ['sendgrid_live', 'smtp_live'];
+
+        return $audience->whereNotExists(function (QueryBuilder $query) use ($campaign, $seriesId, $modes) {
             $query->selectRaw('1')
                 ->from('campaign_recipients as previous_recipient')
                 ->join('campaigns as previous_campaign', 'previous_campaign.id', '=', 'previous_recipient.campaign_id')
@@ -28,7 +32,7 @@ class CampaignSeriesExclusion
                 ->where('previous_campaign.organisation_id', $campaign->organisation_id)
                 ->where('previous_campaign.campaign_series_id', $seriesId)
                 ->where('previous_campaign.id', '!=', $campaign->id)
-                ->whereIn('previous_campaign.delivery_mode', ['sendgrid_live', 'smtp_live'])
+                ->whereIn('previous_campaign.delivery_mode', $modes)
                 ->where(function (QueryBuilder $sent) {
                     $sent->whereIn('previous_recipient.status', ['accepted', 'submitting', 'uncertain'])
                         ->orWhereExists(function (QueryBuilder $attempt) {
@@ -54,12 +58,16 @@ class CampaignSeriesExclusion
             return [];
         }
 
+        $modes = ($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'simulation'
+            ? ['simulation']
+            : ['sendgrid_live', 'smtp_live'];
+
         return \Illuminate\Support\Facades\DB::table('campaign_recipients as previous_recipient')
             ->join('campaigns as previous_campaign', 'previous_campaign.id', '=', 'previous_recipient.campaign_id')
             ->where('previous_campaign.organisation_id', $campaign->organisation_id)
             ->where('previous_campaign.campaign_series_id', $seriesId)
             ->where('previous_campaign.id', '!=', $campaign->id)
-            ->whereIn('previous_campaign.delivery_mode', ['sendgrid_live', 'smtp_live'])
+            ->whereIn('previous_campaign.delivery_mode', $modes)
             ->whereIn('previous_recipient.contact_id', $contactIds)
             ->where(function (QueryBuilder $sent) {
                 $sent->whereIn('previous_recipient.status', ['accepted', 'submitting', 'uncertain'])

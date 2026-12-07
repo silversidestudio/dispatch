@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Campaign extends Model
 {
-    public const PACING_BATCH_SIZES = [50, 100, 250, 500, 1000, 2500, 5000, 7500, 10000, 20000];
+    public const PACING_BATCH_SIZES = [50, 100, 250, 500, 1000, 2000, 2500, 3000, 5000, 7500, 10000, 20000];
 
     use SoftDeletes;
 

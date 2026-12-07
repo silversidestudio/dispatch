@@ -31,6 +31,7 @@ export default function Detail({
     historyPerPage,
     canManage,
     canUseSimulation,
+    simulationPacingIntervalMinutes,
     canUseSmtp,
     canUseBi,
     biImport,
@@ -39,6 +40,7 @@ export default function Detail({
     company: Company;
     campaign: Campaign;
     pacingIntervalHours: number;
+    simulationPacingIntervalMinutes: number;
     sendGridWarmup: {
         configured: boolean;
         maximum_batch_size: number | null;
@@ -218,7 +220,7 @@ export default function Detail({
                             </Button>
                         )}
                         {['completed', 'cancelled', 'failed'].includes(campaign.status) &&
-                            ['sendgrid_live', 'smtp_live'].includes(String(campaign.snapshot?.delivery_mode ?? '')) &&
+                            (['sendgrid_live', 'smtp_live'].includes(String(campaign.snapshot?.delivery_mode ?? '')) || (canUseSimulation && campaign.snapshot?.delivery_mode === 'simulation')) &&
                             (campaign.status !== 'completed' || campaign.snapshot?.single_wave_only === true) &&
                             (campaign.snapshot?.audience as { type?: string } | undefined)?.type !== 'bi_list' && (
                                 <Button onClick={() => router.post(base + '/send-to-remaining')}>
@@ -293,11 +295,11 @@ export default function Detail({
                     </div>
                 </div>
             )}
-            {!!campaign.pacing_batch_size && ['sendgrid_live', 'smtp_live'].includes(mode) && (
+            {!!campaign.pacing_batch_size && (['sendgrid_live', 'smtp_live'].includes(mode) || (mode === 'simulation' && simulationPacingIntervalMinutes > 0 && canUseSimulation)) && (
                 <div className="mb-5 rounded-xl border border-primary/25 bg-primary/5 p-4 text-sm" role="status">
-                    <p className="font-semibold">Batched live sending</p>
+                    <p className="font-semibold">{mode === 'simulation' ? 'Paced simulation' : 'Batched live sending'}</p>
                     <p className="text-muted-foreground mt-1">
-                        Up to {Number(campaign.pacing_batch_size).toLocaleString()} recipients per batch, with a {pacingIntervalHours}-hour gap after each batch has finished submitting.
+                        Up to {Number(campaign.pacing_batch_size).toLocaleString()} recipients per batch, with a {mode === 'simulation' ? `${simulationPacingIntervalMinutes}-minute` : `${pacingIntervalHours}-hour`} gap after each batch has finished.
                         {campaign.pacing_assignment_status === 'building'
                             ? ' Preparing the batch schedule before sending starts.'
                             : campaign.pacing_next_batch_at

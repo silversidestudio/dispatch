@@ -1,11 +1,13 @@
 import { DeliveryStatus } from '@/components/delivery-status';
+import { DataExportStatusPanel, type DataExportStatus } from '@/components/data-export-status';
 import { Company, Metrics, Page, Pages } from '@/components/marketing';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Errors, Panel, Workspace } from '@/components/workspace';
-import { Link, useForm } from '@inertiajs/react';
+import { Link, router, useForm } from '@inertiajs/react';
 import { Download, Search, ShieldBan, Upload } from 'lucide-react';
+import { useState } from 'react';
 
 type Suppression = { id: number; email: string; reason: string; evidence: string | null; created_at: string };
 type SuppressionImport = {
@@ -28,6 +30,7 @@ export default function Suppressions({
     maxRows,
     canManage,
     filters,
+    exports,
 }: {
     company: Company;
     suppressions: Page<Suppression>;
@@ -36,15 +39,14 @@ export default function Suppressions({
     maxRows: number;
     canManage: boolean;
     filters: { search?: string; reason?: string };
+    exports: DataExportStatus[];
 }) {
     const base = `/organisations/${company.id}/suppressions`;
     const form = useForm({ file: null as File | null, source: 'Unsubscribe list import', evidence: '' });
     const search = useForm({ search: filters.search ?? '', reason: filters.reason ?? '' });
+    const [rowsPerFile, setRowsPerFile] = useState('10000');
     const exportFiltered = () => {
-        const params = new URLSearchParams();
-        if (search.data.search) params.set('search', search.data.search);
-        if (search.data.reason) params.set('reason', search.data.reason);
-        window.location.href = `${base}/export?${params.toString()}`;
+        router.post(`${base}/exports`, { ...search.data, rows_per_file: rowsPerFile }, { preserveScroll: true });
     };
 
     return (
@@ -191,9 +193,22 @@ export default function Suppressions({
                         <Search aria-hidden="true" /> Search
                     </Button>
                     {canManage && (
-                        <Button type="button" variant="outline" onClick={exportFiltered}>
-                            <Download aria-hidden="true" /> Export results
-                        </Button>
+                        <>
+                            <div className="min-w-40 space-y-2">
+                                <Label htmlFor="suppression-rows-per-file">Rows per CSV in ZIP</Label>
+                                <select
+                                    id="suppression-rows-per-file"
+                                    className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
+                                    value={rowsPerFile}
+                                    onChange={(event) => setRowsPerFile(event.target.value)}
+                                >
+                                    {[5000, 10000, 25000].map((size) => <option key={size} value={size}>{size.toLocaleString()}</option>)}
+                                </select>
+                            </div>
+                            <Button type="button" variant="outline" onClick={exportFiltered}>
+                                <Download aria-hidden="true" /> Queue ZIP export
+                            </Button>
+                        </>
                     )}
                 </form>
                 {suppressions.data.length ? (
@@ -231,6 +246,7 @@ export default function Suppressions({
                 )}
                 <Pages page={suppressions} />
             </Panel>
+            {canManage && <DataExportStatusPanel organisationId={company.id} exports={exports} />}
         </Workspace>
     );
 }

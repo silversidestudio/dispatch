@@ -6,6 +6,7 @@ use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use App\Models\Contact;
+use App\Http\Controllers\DataExportController;
 use App\Models\EligibilityRecord;
 use App\Models\MailingList;
 use App\Models\Organisation;
@@ -22,7 +23,7 @@ class ContactController extends Controller
 {
     private function contactsQuery(Request $r, Organisation $organisation)
     {
-        $d = $r->validate(['search' => 'nullable|string|max:120', 'eligibility' => 'nullable|string|max:40', 'sort' => 'nullable|in:email,created_at,first_name', 'view' => 'nullable|in:active,archived,trash']);
+        $d = $r->validate(['search' => 'nullable|string|max:120', 'eligibility' => 'nullable|string|max:40', 'sort' => 'nullable|in:email,created_at,first_name', 'view' => 'nullable|in:active,archived,trash', 'per_page' => 'nullable|in:20,50,100,250']);
         $view = $d['view'] ?? 'active';
         $q = Contact::query()->where('organisation_id', $organisation->id);
         if ($view === 'trash') {
@@ -48,7 +49,7 @@ class ContactController extends Controller
         Gate::authorize('view', $organisation);
         [$q, $d, $view] = $this->contactsQuery($r, $organisation);
 
-        return Inertia::render('contacts', ['company' => $organisation, 'contacts' => $q->orderBy($d['sort'] ?? 'created_at', 'desc')->paginate(20)->withQueryString(), 'filters' => [...$d, 'view' => $view], 'view' => $view, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'stats' => ['total' => Contact::where('organisation_id', $organisation->id)->count(), 'eligible' => app(EligibilityService::class)->query($organisation->id)->count(), 'suppressed' => Suppression::where('organisation_id', $organisation->id)->count()]]);
+        return Inertia::render('contacts', ['company' => $organisation, 'contacts' => $q->orderBy($d['sort'] ?? 'created_at', 'desc')->paginate((int) ($d['per_page'] ?? 20))->withQueryString(), 'filters' => [...$d, 'view' => $view, 'per_page' => (int) ($d['per_page'] ?? 20)], 'view' => $view, 'canManage' => Gate::allows('manageCampaigns', $organisation), 'exports' => app(DataExportController::class)->recentFor($organisation), 'stats' => ['total' => Contact::where('organisation_id', $organisation->id)->count(), 'eligible' => app(EligibilityService::class)->query($organisation->id)->count(), 'suppressed' => Suppression::where('organisation_id', $organisation->id)->count()]]);
     }
 
     public function export(Request $r, Organisation $organisation)

@@ -115,7 +115,7 @@ class CampaignController extends Controller
             ? Campaign::where('organisation_id', $o->id)->where('campaign_series_id', $c->campaign_series_id)->whereKeyNot($c->id)->whereNotNull('snapshot')->count()
             : 0;
 
-        return Inertia::render('campaign-editor', ['company' => $o, 'campaign' => $c, 'priorWaveCount' => $priorWaveCount, 'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($o), 'pacingIntervalHours' => (int) config('dispatch.campaign_queue.pacing_interval_hours', 7), 'defaultEmail' => app(EmailStarterTemplates::class)->basic($o->email_branding ?? []), 'identities' => SendingIdentity::where('organisation_id', $o->id)->whereNull('archived_at')->get(), 'lists' => MailingList::where('organisation_id', $o->id)->whereNull('archived_at')->get(['id', 'name', 'is_test']), 'segments' => Segment::where('organisation_id', $o->id)->get(['id', 'name']), 'templates' => EmailTemplate::where('organisation_id', $o->id)->get(), 'canManage' => Gate::allows('manageCampaigns', $o), 'canUseSimulation' => (bool) auth()->user()->is_platform_admin, 'canUseSmtp' => app(SmtpDeliveryAccess::class)->allows($o->id)]);
+        return Inertia::render('campaign-editor', ['company' => $o, 'campaign' => $c, 'priorWaveCount' => $priorWaveCount, 'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($o), 'pacingIntervalHours' => (int) ($o->campaign_pacing_interval_hours ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)), 'simulationPacingIntervalMinutes' => (int) ($o->simulation_pacing_interval_minutes ?? 0), 'defaultEmail' => app(EmailStarterTemplates::class)->basic($o->email_branding ?? []), 'identities' => SendingIdentity::where('organisation_id', $o->id)->whereNull('archived_at')->get(), 'lists' => MailingList::where('organisation_id', $o->id)->whereNull('archived_at')->get(['id', 'name', 'is_test']), 'segments' => Segment::where('organisation_id', $o->id)->get(['id', 'name']), 'templates' => EmailTemplate::where('organisation_id', $o->id)->get(), 'canManage' => Gate::allows('manageCampaigns', $o), 'canUseSimulation' => (bool) auth()->user()->is_platform_admin, 'canUseSmtp' => app(SmtpDeliveryAccess::class)->allows($o->id)]);
     }
 
     public function edit(Organisation $organisation, Campaign $campaign)
@@ -152,8 +152,15 @@ class CampaignController extends Controller
         if (($d['single_wave_only'] ?? false) && in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live'], true) && empty($d['pacing_batch_size'])) {
             throw ValidationException::withMessages(['pacing_batch_size' => 'Choose the group size before limiting this campaign to one group.']);
         }
-        if (($d['single_wave_only'] ?? false) && ! in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live'], true)) {
-            throw ValidationException::withMessages(['single_wave_only' => 'Single-group sending is available for live delivery only.']);
+        $simulationPacingMinutes = (int) ($organisation->simulation_pacing_interval_minutes ?? 0);
+        if ($d['delivery_mode'] === 'simulation' && $simulationPacingMinutes > 0 && empty($d['pacing_batch_size'])) {
+            throw ValidationException::withMessages(['pacing_batch_size' => 'Choose a batch size to run a paced simulation.']);
+        }
+        if (($d['single_wave_only'] ?? false) && $d['delivery_mode'] === 'simulation' && ($simulationPacingMinutes < 1 || empty($d['pacing_batch_size']))) {
+            throw ValidationException::withMessages(['single_wave_only' => 'Choose a simulation interval and batch size in Workspace settings before limiting a simulation to one group.']);
+        }
+        if (($d['single_wave_only'] ?? false) && ! in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live', 'simulation'], true)) {
+            throw ValidationException::withMessages(['single_wave_only' => 'Single-group sending is available for live delivery or paced simulation.']);
         }
         app(AudienceService::class)->query($organisation->id, $d['audience_type'], $d['audience_id']);
         if ($d['delivery_mode'] === 'sendgrid_live') {
@@ -165,7 +172,9 @@ class CampaignController extends Controller
                 throw ValidationException::withMessages(['pacing_batch_size' => 'Choose a batch size within the current automatic SendGrid warm-up stage.']);
             }
         }
-        $d['pacing_batch_size'] = in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live'], true) && ! empty($d['pacing_batch_size']) ? (int) $d['pacing_batch_size'] : null;
+        $pacingApplies = in_array($d['delivery_mode'], ['sendgrid_live', 'smtp_live'], true)
+            || ($d['delivery_mode'] === 'simulation' && $simulationPacingMinutes > 0);
+        $d['pacing_batch_size'] = $pacingApplies && ! empty($d['pacing_batch_size']) ? (int) $d['pacing_batch_size'] : null;
         $d['html'] = app(EmailContentService::class)->clean($d['html']);
         $c = DB::transaction(function () use ($campaign, $organisation, $d, $r) {
             if ($campaign) {
@@ -210,7 +219,8 @@ class CampaignController extends Controller
         return Inertia::render('campaign-detail', [
             'company' => $organisation,
             'campaign' => $campaign,
-            'pacingIntervalHours' => (int) ($campaign->snapshot['pacing']['interval_hours'] ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)),
+            'pacingIntervalHours' => (int) ($campaign->snapshot['pacing']['interval_hours'] ?? $organisation->campaign_pacing_interval_hours ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)),
+            'simulationPacingIntervalMinutes' => (int) ($campaign->snapshot['pacing']['interval_minutes'] ?? $organisation->simulation_pacing_interval_minutes ?? 0),
             'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($organisation),
             'preflight' => app(CampaignService::class)->preflight($campaign),
             'stats' => $stats,
@@ -399,7 +409,9 @@ class CampaignController extends Controller
     {
         $this->scope($organisation, $campaign, 'manageCampaigns');
         abort_unless(in_array($campaign->status, ['completed', 'cancelled', 'failed'], true), 422, 'Finish or cancel the current campaign wave before preparing another one.');
-        abort_unless(in_array($campaign->snapshot['delivery_mode'] ?? null, ['sendgrid_live', 'smtp_live'], true), 422, 'Follow-up waves are available for live campaigns only.');
+        $deliveryMode = $campaign->snapshot['delivery_mode'] ?? null;
+        abort_unless(in_array($deliveryMode, ['sendgrid_live', 'smtp_live', 'simulation'], true), 422, 'Follow-up groups are available for live campaigns or paced simulations.');
+        abort_unless($deliveryMode !== 'simulation' || (int) ($campaign->snapshot['pacing']['interval_minutes'] ?? 0) > 0, 422, 'Enable a simulation interval in Workspace settings before creating a follow-up simulation group.');
         abort_unless(in_array($campaign->status, ['cancelled', 'failed'], true) || (bool) ($campaign->snapshot['single_wave_only'] ?? false), 422, 'This campaign already covered its full audience.');
         abort_unless(($campaign->snapshot['audience']['type'] ?? null) !== 'bi_list', 422, 'Follow-up waves for this audience type are not available yet.');
 
@@ -425,7 +437,7 @@ class CampaignController extends Controller
         });
 
         return redirect("/organisations/$organisation->id/campaigns/$copy->id/edit")
-            ->with('success', 'A follow-up draft is ready. Earlier live recipients in this series will be skipped automatically.');
+            ->with('success', 'A follow-up draft is ready. Recipients processed in the earlier group will be skipped automatically.');
     }
 
     public function preview(Organisation $organisation, Campaign $campaign)

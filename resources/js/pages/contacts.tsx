@@ -1,4 +1,5 @@
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { DataExportStatusPanel, type DataExportStatus } from '@/components/data-export-status';
 import { DeliveryStatus, EligibilityStatus } from '@/components/delivery-status';
 import { Company, Contact, Field, Metrics, Page, Pages, Select } from '@/components/marketing';
 import { Button } from '@/components/ui/button';
@@ -14,13 +15,15 @@ export default function Contacts({
     canManage,
     stats,
     view,
+    exports,
 }: {
     company: Company;
     contacts: Page<Contact>;
-    filters: { search?: string; eligibility?: string; sort?: string; view?: string };
+    filters: { search?: string; eligibility?: string; sort?: string; view?: string; per_page?: number };
     canManage: boolean;
     stats: Record<string, number>;
     view: 'active' | 'archived' | 'trash';
+    exports: DataExportStatus[];
 }) {
     const base = `/organisations/${company.id}`;
     const f = useForm({ email: '', first_name: '', last_name: '', company_name: '', telephone: '', source: 'Manual entry', status: 'active' });
@@ -29,18 +32,20 @@ export default function Contacts({
         eligibility: filters.eligibility ?? '',
         sort: filters.sort ?? 'created_at',
         view,
+        per_page: String(filters.per_page ?? 20),
     });
     const [ids, setIds] = useState<number[]>([]);
     const [allMatchingSelected, setAllMatchingSelected] = useState(false);
+    const [rowsPerFile, setRowsPerFile] = useState('10000');
     const exportContacts = (allMatching = allMatchingSelected) => {
-        const params = new URLSearchParams();
-        Object.entries(search.data).forEach(([key, value]) => {
-            if (value && key !== 'view') params.set(key, String(value));
-        });
-        params.set('view', view);
-        if (allMatching) params.set('all_matching', '1');
-        else ids.forEach((id) => params.append('ids[]', String(id)));
-        window.location.href = `${base}/contacts/export?${params.toString()}`;
+        router.post(`${base}/contacts/exports`, {
+            ids: allMatching ? [] : ids,
+            all_matching: allMatching,
+            search: search.data.search,
+            eligibility: search.data.eligibility,
+            view,
+            rows_per_file: rowsPerFile,
+        }, { preserveScroll: true });
     };
     const sectionTitle = { active: 'Active contacts', archived: 'Archived contacts', trash: 'Recently deleted contacts' }[view];
     const sectionDescription = {
@@ -121,13 +126,33 @@ export default function Contacts({
                                 </option>
                             ))}
                         </Select>
+                        <Select
+                            label="Rows per page"
+                            value={search.data.per_page}
+                            change={(value) => {
+                                search.setData('per_page', value);
+                                setIds([]);
+                                setAllMatchingSelected(false);
+                                router.get(base + '/contacts', { ...search.data, per_page: value, page: 1 }, { preserveScroll: true, preserveState: true, replace: true });
+                            }}
+                        >
+                            {[20, 50, 100, 250].map((size) => <option key={size} value={size}>{size}</option>)}
+                        </Select>
                         <Button>Filter</Button>
                     </div>
                 </form>
+                {canManage && (
+                    <div className="mb-4 flex flex-wrap items-end gap-3 rounded-lg border p-3">
+                        <Select label="Rows per CSV in ZIP" value={rowsPerFile} change={setRowsPerFile}>
+                            {[5000, 10000, 25000].map((size) => <option key={size} value={size}>{size.toLocaleString()}</option>)}
+                        </Select>
+                        <span className="text-muted-foreground text-sm">Large exports are split into numbered CSV files inside one ZIP.</span>
+                    </div>
+                )}
                 {canManage && ids.length > 0 && (
                     <div className="mb-4 flex flex-wrap gap-3">
                         <Button variant="outline" onClick={() => exportContacts()}>
-                            <Download aria-hidden="true" /> Export selected
+                            <Download aria-hidden="true" /> Queue ZIP export
                         </Button>
                         {view === 'active' && (
                             <Button
@@ -201,7 +226,7 @@ export default function Contacts({
                                     All {contacts.total.toLocaleString()} matching contacts selected.
                                 </span>
                                 <Button variant="outline" onClick={() => exportContacts()}>
-                                    <Download aria-hidden="true" /> Export selected
+                                    <Download aria-hidden="true" /> Queue ZIP export
                                 </Button>
                                 <Button variant="ghost" onClick={() => setAllMatchingSelected(false)}>
                                     Clear selection
@@ -273,6 +298,7 @@ export default function Contacts({
                 </div>
                 <Pages page={contacts} />
             </Panel>
+            {canManage && <DataExportStatusPanel organisationId={company.id} exports={exports} />}
             {canManage && (
                 <Panel title="Create contact" description="New contacts are not campaign-eligible until their eligibility is recorded.">
                     <form

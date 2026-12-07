@@ -50,8 +50,11 @@ class QueueCampaignRecipients implements ShouldQueue
                 return collect();
             }
 
-            $pacingSize = in_array($lockedCampaign->snapshot['delivery_mode'] ?? 'simulation', ['sendgrid_live', 'smtp_live'], true)
-                ? (int) ($lockedCampaign->snapshot['pacing']['batch_size'] ?? 0)
+            $deliveryMode = $lockedCampaign->snapshot['delivery_mode'] ?? 'simulation';
+            $pacing = $lockedCampaign->snapshot['pacing'] ?? [];
+            $pacingSize = in_array($deliveryMode, ['sendgrid_live', 'smtp_live'], true)
+                || ($deliveryMode === 'simulation' && (int) ($pacing['interval_minutes'] ?? 0) > 0)
+                ? (int) ($pacing['batch_size'] ?? 0)
                 : 0;
             if ($pacingSize > 0 && $lockedCampaign->pacing_next_batch_at) {
                 if ($lockedCampaign->pacing_next_batch_at->isFuture()) {
@@ -97,8 +100,13 @@ class QueueCampaignRecipients implements ShouldQueue
                         ->where('campaign_recipients.pacing_batch', (int) $lockedCampaign->pacing_current_batch)
                         ->whereNotNull('delivery_attempts.finished_at')
                         ->max('delivery_attempts.finished_at');
-                    $intervalHours = max(1, min(168, (int) ($lockedCampaign->snapshot['pacing']['interval_hours'] ?? config('dispatch.campaign_queue.pacing_interval_hours', 7))));
-                    $nextBatchAt = $lastSubmission ? Carbon::parse($lastSubmission)->addHours($intervalHours) : now()->addHours($intervalHours);
+                    if ($deliveryMode === 'simulation') {
+                        $intervalMinutes = max(1, min(1440, (int) ($pacing['interval_minutes'] ?? 0)));
+                        $nextBatchAt = $lastSubmission ? Carbon::parse($lastSubmission)->addMinutes($intervalMinutes) : now()->addMinutes($intervalMinutes);
+                    } else {
+                        $intervalHours = max(1, min(168, (int) ($pacing['interval_hours'] ?? config('dispatch.campaign_queue.pacing_interval_hours', 7))));
+                        $nextBatchAt = $lastSubmission ? Carbon::parse($lastSubmission)->addHours($intervalHours) : now()->addHours($intervalHours);
+                    }
                     $lockedCampaign->update(['pacing_next_batch_at' => $nextBatchAt]);
                 }
             }

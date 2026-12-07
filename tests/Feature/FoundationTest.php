@@ -122,6 +122,38 @@ it('lets workspace administrators set a campaign cap up to the platform maximum'
         ->patch("/organisations/{$organisation->id}/campaign-limits", ['max_campaign_recipients' => 50000])
         ->assertForbidden();
 });
+it('lets workspace administrators configure live and simulation pacing within bounds', function () {
+    config(['dispatch.campaign_queue.pacing_interval_hours' => 7]);
+    $owner = User::factory()->create();
+    $viewer = User::factory()->create();
+    $organisation = workspaceFor($owner);
+
+    $this->actingAs($owner)
+        ->get("/organisations/{$organisation->id}")
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('organisation.campaign_pacing_interval_hours', 7)
+            ->where('organisation.simulation_pacing_interval_minutes', 0));
+
+    $this->patch("/organisations/{$organisation->id}/campaign-pacing", [
+        'campaign_pacing_interval_hours' => 12,
+        'simulation_pacing_interval_minutes' => 5,
+    ])->assertRedirect();
+
+    expect($organisation->fresh()->campaign_pacing_interval_hours)->toBe(12)
+        ->and($organisation->fresh()->simulation_pacing_interval_minutes)->toBe(5);
+    $this->assertDatabaseHas('audit_logs', ['action' => 'organisation.campaign_pacing_updated', 'organisation_id' => $organisation->id]);
+
+    $this->patch("/organisations/{$organisation->id}/campaign-pacing", [
+        'campaign_pacing_interval_hours' => 0,
+        'simulation_pacing_interval_minutes' => 1441,
+    ])->assertSessionHasErrors(['campaign_pacing_interval_hours', 'simulation_pacing_interval_minutes']);
+
+    $this->actingAs($viewer)
+        ->patch("/organisations/{$organisation->id}/campaign-pacing", [
+            'campaign_pacing_interval_hours' => 1,
+            'simulation_pacing_interval_minutes' => 0,
+        ])->assertForbidden();
+});
 it('enforces the role matrix', function (string $role, bool $update, bool $members, bool $campaigns) {
     $u = User::factory()->create();
     $o = workspaceFor($u, $role);

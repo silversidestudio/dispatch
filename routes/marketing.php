@@ -5,6 +5,7 @@ use App\Http\Controllers\AudienceController as A;
 use App\Http\Controllers\BiIntegrationController;
 use App\Http\Controllers\CampaignController;
 use App\Http\Controllers\ContactController as C;
+use App\Http\Controllers\DataExportController as E;
 use App\Http\Controllers\ContactPrivacyController;
 use App\Http\Controllers\ContentController;
 use App\Http\Controllers\ImportController as I;
@@ -31,6 +32,7 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
     Route::get('starter-previews/{starter}', [ContentController::class, 'starterPreview'])->whereNumber('starter');
     Route::get('contacts', [C::class, 'index']);
     Route::get('contacts/export', [C::class, 'export']);
+    Route::post('contacts/exports', [E::class, 'contacts'])->middleware('throttle:10,1');
     Route::post('contacts', [C::class, 'store']);
     Route::post('contacts/bulk', [C::class, 'bulk']);
     Route::post('contacts/{contact}/restore', [C::class, 'restore']);
@@ -43,6 +45,7 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
     Route::post('lists', [A::class, 'listStore']);
     Route::get('lists/{list}', [A::class, 'show']);
     Route::get('lists/{list}/export', [A::class, 'export']);
+    Route::post('lists/{list}/exports', [E::class, 'mailingList'])->middleware('throttle:10,1');
     Route::patch('lists/{list}', [A::class, 'listUpdate']);
     Route::post('lists/{list}/archive', [A::class, 'listArchive']);
     Route::post('lists/{list}/restore', [A::class, 'listRestore']);
@@ -58,6 +61,8 @@ Route::middleware(['auth', 'verified'])->prefix('organisations/{organisation}')-
     Route::get('imports/{import}/errors', [I::class, 'errors']);
     Route::get('suppressions', [SuppressionController::class, 'index']);
     Route::get('suppressions/export', [SuppressionController::class, 'export']);
+    Route::post('suppressions/exports', [E::class, 'suppressions'])->middleware('throttle:10,1');
+    Route::get('exports/{export}/download', [E::class, 'download']);
     Route::post('suppressions/imports', [SuppressionController::class, 'upload'])->middleware('throttle:10,1');
     Route::get('suppressions/imports/{import}', [SuppressionController::class, 'show']);
     Route::post('suppressions/imports/{import}/start', [SuppressionController::class, 'start']);

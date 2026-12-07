@@ -18,6 +18,8 @@ type Props = {
         workspace_branding?: { primary_color?: string } | null;
         max_campaign_recipients: number | null;
         platform_max_campaign_recipients: number;
+        campaign_pacing_interval_hours: number;
+        simulation_pacing_interval_minutes: number;
         tracking: { open: boolean; click: boolean; reviewed_at: string | null };
         public_subscriptions_enabled: boolean;
         privacy_policy_url: string | null;
@@ -34,6 +36,10 @@ export default function OrganisationSettings({ organisation, canUpdate, canManag
         privacy_policy_url: organisation.privacy_policy_url ?? '',
     });
     const campaignLimits = useForm({ max_campaign_recipients: organisation.max_campaign_recipients ? String(organisation.max_campaign_recipients) : '' });
+    const campaignPacing = useForm({
+        campaign_pacing_interval_hours: String(organisation.campaign_pacing_interval_hours),
+        simulation_pacing_interval_minutes: String(organisation.simulation_pacing_interval_minutes),
+    });
     return (
         <Workspace title="Workspace settings" subtitle={organisation.name}>
             <Panel
@@ -90,6 +96,49 @@ export default function OrganisationSettings({ organisation, canUpdate, canManag
                     <p className="text-muted-foreground text-sm">Leave blank to use the platform maximum. The platform administrator controls that maximum.</p>
                     <Errors errors={campaignLimits.errors} />
                     {canUpdate && <Button disabled={campaignLimits.processing}>Save campaign limit</Button>}
+                </form>
+            </Panel>
+            <Panel
+                title="Campaign sending pace"
+                description="Set the wait between recipient batches for this workspace. Changes apply to new campaigns; campaigns already scheduled keep their saved pace."
+            >
+                <form
+                    className="max-w-xl space-y-4"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        campaignPacing.patch(`/organisations/${organisation.id}/campaign-pacing`);
+                    }}
+                >
+                    <div className="space-y-2">
+                        <Label htmlFor="campaign-pacing-interval-hours">Live campaign interval (hours)</Label>
+                        <Input
+                            id="campaign-pacing-interval-hours"
+                            type="number"
+                            min={1}
+                            max={168}
+                            step={1}
+                            value={campaignPacing.data.campaign_pacing_interval_hours}
+                            disabled={!canUpdate}
+                            onChange={(event) => campaignPacing.setData('campaign_pacing_interval_hours', event.target.value)}
+                        />
+                        <p className="text-muted-foreground text-sm">The next live batch waits this long after the previous batch finishes. SendGrid warm-up and daily submission limits still apply.</p>
+                    </div>
+                    <div className="space-y-2">
+                        <Label htmlFor="simulation-pacing-interval-minutes">Simulation interval (minutes)</Label>
+                        <Input
+                            id="simulation-pacing-interval-minutes"
+                            type="number"
+                            min={0}
+                            max={1440}
+                            step={1}
+                            value={campaignPacing.data.simulation_pacing_interval_minutes}
+                            disabled={!canUpdate}
+                            onChange={(event) => campaignPacing.setData('simulation_pacing_interval_minutes', event.target.value)}
+                        />
+                        <p className="text-muted-foreground text-sm">Use 5 to release each simulation batch five minutes after the previous one. Set to 0 to turn simulation pacing off. Simulations never contact SendGrid or SMTP.</p>
+                    </div>
+                    <Errors errors={campaignPacing.errors} />
+                    {canUpdate && <Button disabled={campaignPacing.processing}>Save sending pace</Button>}
                 </form>
             </Panel>
             <Panel

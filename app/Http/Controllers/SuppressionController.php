@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Jobs\ProcessSuppressionImport;
+use App\Http\Controllers\DataExportController;
 use App\Models\AuditLog;
 use App\Models\Organisation;
 use App\Models\Suppression;
@@ -40,6 +41,7 @@ class SuppressionController extends Controller
             'total' => Suppression::where('organisation_id', $organisation->id)->count(),
             'maxRows' => (int) config('dispatch.import_max_rows', 25000),
             'canManage' => Gate::allows('manageCampaigns', $organisation),
+            'exports' => app(DataExportController::class)->recentFor($organisation),
         ]);
     }
 

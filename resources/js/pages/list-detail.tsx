@@ -1,6 +1,7 @@
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { DataExportStatusPanel, type DataExportStatus } from '@/components/data-export-status';
 import { EligibilityStatus, StatusPill } from '@/components/delivery-status';
-import { Company, Contact, Field, Page, Pages } from '@/components/marketing';
+import { Company, Contact, Field, Page, Pages, Select } from '@/components/marketing';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -16,6 +17,8 @@ export default function List({
     contacts,
     contactsView,
     searchValue,
+    perPage,
+    exports,
     allContactCount,
     listContactCount,
     eligible,
@@ -36,6 +39,8 @@ export default function List({
     contacts: Page<Contact>;
     contactsView: 'all' | 'members' | 'select';
     searchValue: string;
+    perPage: number;
+    exports: DataExportStatus[];
     allContactCount: number;
     listContactCount: number;
     eligible: number;
@@ -50,18 +55,17 @@ export default function List({
         subscription_page_enabled: list.subscription_page_enabled,
         subscriber_page_description: list.subscriber_page_description ?? '',
     });
-    const search = useForm({ search: searchValue });
+    const search = useForm({ search: searchValue, per_page: String(perPage) });
     const [ids, setIds] = useState<number[]>([]);
     const [allMembersSelected, setAllMembersSelected] = useState(false);
+    const [rowsPerFile, setRowsPerFile] = useState('10000');
     const exportMembers = () => {
-        const params = new URLSearchParams();
-        if (allMembersSelected) {
-            params.set('all_matching', '1');
-            if (search.data.search) params.set('search', search.data.search);
-        } else {
-            ids.forEach((id) => params.append('ids[]', String(id)));
-        }
-        window.location.href = `${base}/export?${params.toString()}`;
+        router.post(`${base}/exports`, {
+            ids: allMembersSelected ? [] : ids,
+            all_matching: allMembersSelected,
+            search: search.data.search,
+            rows_per_file: rowsPerFile,
+        }, { preserveScroll: true });
     };
     return (
         <Workspace title={list.name} subtitle={`${list.is_test ? 'Test audience · ' : ''}${eligible} currently eligible contacts · ${company.name}`}>
@@ -147,6 +151,7 @@ export default function List({
                     ].map((tab) => {
                         const params = new URLSearchParams({ contacts_view: tab.key });
                         if (search.data.search) params.set('search', search.data.search);
+                        params.set('per_page', search.data.per_page);
                         const active = contactsView === tab.key;
 
                         return (
@@ -173,15 +178,31 @@ export default function List({
                         e.preventDefault();
                         setIds([]);
                         setAllMembersSelected(false);
-                        router.get(base, { contacts_view: contactsView, search: search.data.search }, { preserveScroll: true, preserveState: true, replace: true });
+                        router.get(base, { contacts_view: contactsView, search: search.data.search, per_page: search.data.per_page }, { preserveScroll: true, preserveState: true, replace: true });
                     }}
                 >
                     <Field label="Search contacts" value={search.data.search} change={(v) => search.setData('search', v)} />
+                    <Select label="Rows per page" value={search.data.per_page} change={(value) => {
+                        search.setData('per_page', value);
+                        setIds([]);
+                        setAllMembersSelected(false);
+                        router.get(base, { contacts_view: contactsView, search: search.data.search, per_page: value, page: 1 }, { preserveScroll: true, preserveState: true, replace: true });
+                    }}>
+                        {[25, 50, 100, 250].map((size) => <option value={size} key={size}>{size}</option>)}
+                    </Select>
                     <Button variant="outline">
                         <Search aria-hidden="true" />
                         Search
                     </Button>
                 </form>
+                {canManage && (
+                    <div className="mb-4 flex flex-wrap items-end gap-3 rounded-lg border p-3">
+                        <Select label="Rows per CSV in ZIP" value={rowsPerFile} change={setRowsPerFile}>
+                            {[5000, 10000, 25000].map((size) => <option key={size} value={size}>{size.toLocaleString()}</option>)}
+                        </Select>
+                        <span className="text-muted-foreground text-sm">Large exports are split into numbered CSV files inside one ZIP.</span>
+                    </div>
+                )}
                 {canManage && contactsView === 'members' && !allMembersSelected && (
                     <Button className="mb-4" variant="outline" disabled={!contacts.total} onClick={() => { setAllMembersSelected(true); setIds([]); }}>
                         Select all matching ({contacts.total.toLocaleString()})
@@ -190,7 +211,7 @@ export default function List({
                 {canManage && contactsView === 'members' && allMembersSelected && (
                     <div className="mb-4 flex flex-wrap items-center gap-2">
                         <span className="text-sm" role="status">All {contacts.total.toLocaleString()} matching contacts are selected.</span>
-                        <Button variant="outline" onClick={exportMembers}><Download aria-hidden="true" /> Export selected</Button>
+                        <Button variant="outline" onClick={exportMembers}><Download aria-hidden="true" /> Queue ZIP export</Button>
                         <Button variant="ghost" onClick={() => setAllMembersSelected(false)}>Clear selection</Button>
                         <ConfirmDialog
                             trigger={<Button variant="outline"><UserMinus aria-hidden="true" /> Delete all selected from list</Button>}
@@ -203,7 +224,7 @@ export default function List({
                 )}
                 {canManage && contactsView === 'members' && ids.length > 0 && (
                     <div className="mb-4 flex flex-wrap items-center gap-2">
-                        <Button variant="outline" onClick={exportMembers}><Download aria-hidden="true" /> Export selected</Button>
+                        <Button variant="outline" onClick={exportMembers}><Download aria-hidden="true" /> Queue ZIP export</Button>
                         <ConfirmDialog
                             trigger={<Button variant="outline"><UserMinus aria-hidden="true" /> Delete from list</Button>}
                             title="Delete these contacts from this list?"
@@ -315,6 +336,7 @@ export default function List({
                 </div>
                 <Pages page={contacts} />
             </Panel>
+            {canManage && <DataExportStatusPanel organisationId={company.id} exports={exports} />}
             <Panel title="Membership history">
                 {history.map((h) => (
                     <p className="py-2 text-sm" key={h.id}>

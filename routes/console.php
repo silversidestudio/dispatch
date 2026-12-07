@@ -12,6 +12,7 @@ use App\Models\BiDeliveryOutbox;
 use App\Models\BiFeedbackOutbox;
 use App\Models\DeliveryAttempt;
 use App\Models\DeliveryEvent;
+use App\Models\DataExport;
 use App\Models\MailingListSubscription;
 use App\Models\Organisation;
 use App\Models\User;
@@ -22,6 +23,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schedule;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Horizon\Contracts\MasterSupervisorRepository;
 
 Artisan::command('platform:bootstrap', function () {
@@ -104,6 +106,23 @@ Artisan::command('dispatch:prune-feedback', function () {
     $this->info("Pruned $b completed webhook envelopes and $e expired engagement events. Historical engagement metrics may decrease after retention expiry.");
 });
 Schedule::command('dispatch:prune-feedback')->daily();
+
+Artisan::command('dispatch:prune-data-exports', function () {
+    $expiredFiles = 0;
+    DataExport::where('status', 'completed')->whereNotNull('expires_at')->where('expires_at', '<=', now())
+        ->orderBy('id')->chunkById(100, function ($exports) use (&$expiredFiles) {
+            foreach ($exports as $export) {
+                if ($export->file_path) {
+                    Storage::disk('local')->delete($export->file_path);
+                    $expiredFiles++;
+                }
+                $export->update(['status' => 'expired', 'file_path' => null]);
+            }
+        });
+    $oldRows = DataExport::whereIn('status', ['expired', 'failed'])->where('created_at', '<', now()->subDays(30))->delete();
+    $this->info("Expired $expiredFiles export file(s) and removed $oldRows old export record(s).");
+})->purpose('Remove expired private export files and old export status records');
+Schedule::command('dispatch:prune-data-exports')->daily();
 
 Artisan::command('dispatch:prune-subscription-requests', function () {
     $deleted = MailingListSubscription::where('status', 'pending')

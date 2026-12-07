@@ -32,7 +32,7 @@ export type Campaign = {
     recipient_snapshot_eligible?: number;
     recipient_snapshot_error?: string | null;
     pacing_batch_size?: number | null;
-    pacing_current_batch?: number;
+    pacing_current_batch?: number | null;
     pacing_next_batch_at?: string | null;
     pacing_assignment_status?: string;
     campaign_series_id?: string | null;

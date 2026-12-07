@@ -59,10 +59,14 @@ class BuildCampaignPacingBatches implements ShouldQueue
             $campaign->save();
 
             if ($isComplete) {
+                $pacing = $campaign->snapshot['pacing'] ?? [];
+                $deliveryMode = $campaign->snapshot['delivery_mode'] ?? 'sendgrid_live';
                 AuditLog::record('campaign.pacing_batches_prepared', $campaign->organisation_id, [
                     'campaign_id' => $campaign->id,
                     'batch_size' => $batchSize,
-                    'interval_hours' => (int) ($campaign->snapshot['pacing']['interval_hours'] ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)),
+                    'delivery_mode' => $deliveryMode,
+                    'interval_hours' => $pacing['interval_hours'] ?? null,
+                    'interval_minutes' => $pacing['interval_minutes'] ?? null,
                     'recipient_count' => $campaign->pacing_assignment_processed,
                 ]);
             }

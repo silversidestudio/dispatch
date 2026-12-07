@@ -93,9 +93,11 @@ class BuildCampaignRecipientSnapshot implements ShouldQueue
                 ->whereIn('email', $contacts->pluck('email')->map(fn ($email) => strtolower(trim($email)))
                     ->reject(fn ($email) => in_array(strtolower(trim($email)), $eligibleEmails, true)))
                 ->count();
-            $pacingSize = in_array($campaign->snapshot['delivery_mode'] ?? 'simulation', ['sendgrid_live', 'smtp_live'], true)
-                ? (int) ($campaign->snapshot['pacing']['batch_size'] ?? 0)
-                : 0;
+            $deliveryMode = $campaign->snapshot['delivery_mode'] ?? 'simulation';
+            $pacing = $campaign->snapshot['pacing'] ?? [];
+            $pacingEnabled = in_array($deliveryMode, ['sendgrid_live', 'smtp_live'], true)
+                || ($deliveryMode === 'simulation' && (int) ($pacing['interval_minutes'] ?? 0) > 0);
+            $pacingSize = $pacingEnabled ? (int) ($pacing['batch_size'] ?? 0) : 0;
             $baseEligibleOffset = (int) $campaign->recipient_snapshot_eligible;
             $recipientRows = $eligibleContacts->values()->map(fn ($contact, $index) => [
                 'organisation_id' => $campaign->organisation_id,

@@ -158,7 +158,7 @@ class CampaignService
             if ($c->archived_at || $c->trashed()) {
                 throw ValidationException::withMessages(['campaign' => 'Restore this campaign before scheduling it.']);
             }
-            Organisation::whereKey($c->organisation_id)->lockForUpdate()->firstOrFail();
+            $organisation = Organisation::whereKey($c->organisation_id)->lockForUpdate()->firstOrFail();
             if ($c->campaign_series_id) {
                 $activeWave = Campaign::where('organisation_id', $c->organisation_id)
                     ->where('campaign_series_id', $c->campaign_series_id)
@@ -169,21 +169,31 @@ class CampaignService
                     throw ValidationException::withMessages(['campaign' => 'Another wave in this series is still active. Finish or cancel it before scheduling this one.']);
                 }
 
+                $isSimulation = ($c->delivery_mode ?? 'sendgrid_live') === 'simulation';
+                $previousModes = $isSimulation ? ['simulation'] : ['sendgrid_live', 'smtp_live'];
                 $lastWaveSubmission = DB::table('delivery_attempts as previous_attempt')
                     ->join('campaign_recipients as previous_recipient', 'previous_recipient.id', '=', 'previous_attempt.campaign_recipient_id')
                     ->join('campaigns as previous_campaign', 'previous_campaign.id', '=', 'previous_recipient.campaign_id')
                     ->where('previous_campaign.organisation_id', $c->organisation_id)
                     ->where('previous_campaign.campaign_series_id', $c->campaign_series_id)
                     ->where('previous_campaign.id', '!=', $c->id)
-                    ->whereIn('previous_campaign.delivery_mode', ['sendgrid_live', 'smtp_live'])
+                    ->whereIn('previous_campaign.delivery_mode', $previousModes)
                     ->whereIn('previous_attempt.outcome', ['accepted', 'submitting', 'uncertain'])
                     ->whereNotNull('previous_attempt.finished_at')
                     ->max('previous_attempt.finished_at');
                 if ($lastWaveSubmission) {
-                    $earliestNextWave = \Illuminate\Support\Carbon::parse($lastWaveSubmission)
-                        ->addHours(max(1, min(168, (int) config('dispatch.campaign_queue.pacing_interval_hours', 7))));
+                    $earliestNextWave = \Illuminate\Support\Carbon::parse($lastWaveSubmission);
+                    if ($isSimulation) {
+                        $interval = (int) ($organisation->simulation_pacing_interval_minutes ?? 0);
+                        if ($interval > 0) {
+                            $earliestNextWave->addMinutes(min(1440, $interval));
+                        }
+                    } else {
+                        $interval = (int) ($organisation->campaign_pacing_interval_hours ?? config('dispatch.campaign_queue.pacing_interval_hours', 7));
+                        $earliestNextWave->addHours(max(1, min(168, $interval)));
+                    }
                     if ($when < $earliestNextWave) {
-                        throw ValidationException::withMessages(['scheduled_at' => 'The next wave can be scheduled from '.$earliestNextWave->format('j M Y, H:i').' after the previous wave’s sending interval.']);
+                        throw ValidationException::withMessages(['scheduled_at' => 'The next group can be scheduled from '.$earliestNextWave->format('j M Y, H:i').' after the previous group’s configured interval.']);
                     }
                 }
             }
@@ -203,7 +213,14 @@ class CampaignService
                 default => 'sendgrid',
             };
             $c->campaign_series_id ??= (string) \Illuminate\Support\Str::uuid();
-            $c->snapshot = ['subject' => $c->subject, 'preview_text' => $c->preview_text, 'html' => app(EmailContentService::class)->clean($c->html), 'text_body' => $c->text_body, 'sender_name' => $identity->name, 'sender_email' => $identity->email, 'reply_to' => $c->reply_to ?: $identity->reply_to, 'sender_address' => $o->postal_address, 'provider' => $provider, 'delivery_mode' => $c->delivery_mode ?? 'simulation', 'open_tracking' => (bool) $c->open_tracking, 'click_tracking' => (bool) $c->click_tracking, 'recipient_limit' => app(CampaignRecipientLimit::class)->forOrganisation($o), 'pacing' => ['batch_size' => $c->pacing_batch_size, 'interval_hours' => (int) config('dispatch.campaign_queue.pacing_interval_hours', 7)], 'single_wave_only' => (bool) $c->single_wave_only, 'campaign_series_id' => $c->campaign_series_id, 'series_excluded_at_snapshot' => 0, 'unsubscribe_base' => rtrim(config('app.url'), '/'), 'notification_user_ids' => array_values(array_unique(array_filter([$c->created_by, auth()->id()])))];
+            $deliveryMode = $c->delivery_mode ?? 'simulation';
+            $pacing = ['batch_size' => $c->pacing_batch_size];
+            if ($deliveryMode === 'simulation') {
+                $pacing['interval_minutes'] = (int) ($o->simulation_pacing_interval_minutes ?? 0);
+            } elseif (in_array($deliveryMode, ['sendgrid_live', 'smtp_live'], true)) {
+                $pacing['interval_hours'] = max(1, min(168, (int) ($o->campaign_pacing_interval_hours ?? config('dispatch.campaign_queue.pacing_interval_hours', 7))));
+            }
+            $c->snapshot = ['subject' => $c->subject, 'preview_text' => $c->preview_text, 'html' => app(EmailContentService::class)->clean($c->html), 'text_body' => $c->text_body, 'sender_name' => $identity->name, 'sender_email' => $identity->email, 'reply_to' => $c->reply_to ?: $identity->reply_to, 'sender_address' => $o->postal_address, 'provider' => $provider, 'delivery_mode' => $deliveryMode, 'open_tracking' => (bool) $c->open_tracking, 'click_tracking' => (bool) $c->click_tracking, 'recipient_limit' => app(CampaignRecipientLimit::class)->forOrganisation($o), 'pacing' => $pacing, 'single_wave_only' => (bool) $c->single_wave_only, 'campaign_series_id' => $c->campaign_series_id, 'series_excluded_at_snapshot' => 0, 'unsubscribe_base' => rtrim(config('app.url'), '/'), 'notification_user_ids' => array_values(array_unique(array_filter([$c->created_by, auth()->id()])))];
             $snapshot = $c->snapshot;
             if ($snapshot['provider'] === 'sendgrid') {
                 $snapshot['sendgrid_credential'] = $o->sendGridCredentialFingerprint();

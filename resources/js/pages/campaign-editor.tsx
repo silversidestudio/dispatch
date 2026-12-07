@@ -20,6 +20,7 @@ export default function Editor({
     templates,
     defaultEmail,
     pacingIntervalHours,
+    simulationPacingIntervalMinutes,
     priorWaveCount,
     sendGridWarmup,
     canUseSimulation,
@@ -33,6 +34,7 @@ export default function Editor({
     templates: Template[];
     defaultEmail: { html: string; text_body: string };
     pacingIntervalHours: number;
+    simulationPacingIntervalMinutes: number;
     priorWaveCount: number;
     sendGridWarmup: {
         configured: boolean;
@@ -74,7 +76,17 @@ export default function Editor({
     const [count, setCount] = useState<{ total: number; eligible: number; previously_sent: number } | null>(null);
     const { name: appName } = usePage<SharedData>().props;
     const base = `/organisations/${company.id}`;
-    const allBatchSizes = [50, 100, 250, 500, 1000, 2500, 5000, 7500, 10000, 20000];
+    const allBatchSizes = [50, 100, 250, 500, 1000, 2000, 2500, 3000, 5000, 7500, 10000, 20000];
+    const isLiveDelivery = ['sendgrid_live', 'smtp_live'].includes(f.data.delivery_mode);
+    const isPacedSimulation = f.data.delivery_mode === 'simulation' && simulationPacingIntervalMinutes > 0;
+    const pacingEnabled = isLiveDelivery || isPacedSimulation;
+    const paceDescription = f.data.delivery_mode === 'simulation'
+        ? (isPacedSimulation
+            ? `This simulation runs inside ${appName}; no email is sent. The first batch starts when the campaign is ready, then each later batch waits ${simulationPacingIntervalMinutes} minutes after the previous batch finishes.`
+            : `Simulation runs inside ${appName} and never sends email. Set a simulation interval in Workspace settings to test timed batches.`)
+        : f.data.single_wave_only
+          ? `This campaign sends one group only. A follow-up group can be scheduled after ${pacingIntervalHours} hours; the daily provider warm-up allowance still applies.`
+          : `The first batch starts when the campaign is ready; each later batch waits ${pacingIntervalHours} hours after the previous batch finishes. This interval is set in Workspace settings.`;
     const batchSizes = f.data.delivery_mode === 'sendgrid_live' ? sendGridWarmup.allowed_batch_sizes : allBatchSizes;
     useEffect(() => {
         setCount(null);
@@ -129,7 +141,16 @@ export default function Editor({
                     }
                 >
                     {canUseSimulation || canUseSmtp ? (
-                        <Select label="Delivery mode" value={f.data.delivery_mode} change={(v) => f.setData('delivery_mode', v)}>
+                        <Select label="Delivery mode" value={f.data.delivery_mode} change={(v) => {
+                            f.setData('delivery_mode', v);
+                            if (!['sendgrid_live', 'smtp_live', 'simulation'].includes(v)) {
+                                f.setData('single_wave_only', false);
+                                f.setData('pacing_batch_size', '');
+                            } else if (v === 'simulation' && simulationPacingIntervalMinutes < 1) {
+                                f.setData('single_wave_only', false);
+                                f.setData('pacing_batch_size', '');
+                            }
+                        }}>
                             <option value="sendgrid_live">Send with SendGrid</option>
                             {canUseSmtp && <option value="smtp_live">Send with SMTP</option>}
                             {canUseSimulation && <option value="simulation">Simulation · stays in {appName}</option>}
@@ -151,7 +172,7 @@ export default function Editor({
                 </Panel>
                 <Panel
                     title={f.data.delivery_mode === 'sendgrid_live' ? 'SendGrid warm-up and sending pace' : 'Sending pace'}
-                    description={f.data.single_wave_only ? `This campaign sends one group only. A follow-up group can be scheduled no earlier than ${pacingIntervalHours} hours after the previous live submissions; the daily warm-up allowance still applies.` : `The first batch starts when the campaign is ready; each later batch waits ${pacingIntervalHours} hours after the previous batch has finished submitting. The platform administrator sets this interval. Simulations are not delayed.`}
+                    description={paceDescription}
                 >
                     {f.data.delivery_mode === 'sendgrid_live' && (
                         <div className="mb-4 rounded-lg border p-4 text-sm">
@@ -169,23 +190,29 @@ export default function Editor({
                             {sendGridWarmup.ip_type === 'dedicated' && <p className="mt-1 text-muted-foreground">For a dedicated IP, also follow SendGrid’s IP warm-up guidance in your SendGrid account.</p>}
                         </div>
                     )}
-                    <Select label={f.data.single_wave_only ? 'Recipients in this group' : 'Live campaign batch size'} value={f.data.pacing_batch_size} change={(v) => f.setData('pacing_batch_size', v)}>
-                        <option value="">Choose a batch size</option>
-                        {f.data.pacing_batch_size && !batchSizes.includes(Number(f.data.pacing_batch_size)) && (
-                            <option value={f.data.pacing_batch_size} disabled>{Number(f.data.pacing_batch_size).toLocaleString()} · no longer approved</option>
-                        )}
-                        {batchSizes.map((size) => (
-                            <option value={String(size)} key={size}>
-                                {f.data.single_wave_only ? `${size.toLocaleString()} recipients in this group` : `${size.toLocaleString()} recipients every ${pacingIntervalHours} hours`}
-                            </option>
-                        ))}
-                    </Select>
-                    {['sendgrid_live', 'smtp_live'].includes(f.data.delivery_mode) && (
+                    {pacingEnabled ? (
+                        <Select label={f.data.single_wave_only ? 'Recipients in this group' : f.data.delivery_mode === 'simulation' ? 'Simulation batch size' : 'Live campaign batch size'} value={f.data.pacing_batch_size} change={(v) => f.setData('pacing_batch_size', v)}>
+                            <option value="">Choose a batch size</option>
+                            {f.data.pacing_batch_size && !batchSizes.includes(Number(f.data.pacing_batch_size)) && (
+                                <option value={f.data.pacing_batch_size} disabled>{Number(f.data.pacing_batch_size).toLocaleString()} · no longer approved</option>
+                            )}
+                            {batchSizes.map((size) => (
+                                <option value={String(size)} key={size}>
+                                    {f.data.single_wave_only
+                                        ? `${size.toLocaleString()} recipients in this group`
+                                        : `${size.toLocaleString()} recipients every ${f.data.delivery_mode === 'simulation' ? `${simulationPacingIntervalMinutes} minutes` : `${pacingIntervalHours} hours`}`}
+                                </option>
+                            ))}
+                        </Select>
+                    ) : f.data.delivery_mode === 'simulation' ? (
+                        <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">Timed simulation batches are off. Set a simulation interval in Workspace settings to enable them.</p>
+                    ) : null}
+                    {pacingEnabled && (
                         <label className="mt-4 flex items-start gap-3 rounded-lg border p-4 text-sm">
                             <input type="checkbox" className="mt-1" checked={f.data.single_wave_only} onChange={(event) => f.setData('single_wave_only', event.target.checked)} />
                             <span>
                                 <span className="block font-medium">Send one group only</span>
-                                <span className="text-muted-foreground mt-1 block">Send up to the selected group size, then stop. You can start the next group from this campaign after it finishes. Leave this off to keep sending through the full audience in paced batches.</span>
+                                <span className="text-muted-foreground mt-1 block">Process up to the selected group size, then stop. You can prepare the next group after it finishes. Leave this off to continue through the full audience in paced batches.</span>
                             </span>
                         </label>
                     )}
@@ -197,7 +224,7 @@ export default function Editor({
                     {priorWaveCount > 0 && (
                         <div className="mb-4 rounded-lg border border-primary/30 bg-primary/5 p-4 text-sm">
                             <p className="font-medium">Follow-up send · wave {priorWaveCount + 1}</p>
-                            <p className="text-muted-foreground mt-1">This draft is part of an earlier campaign series. Contacts already submitted to a live provider, awaiting a result, or still in an active wave will be skipped automatically.</p>
+                            <p className="text-muted-foreground mt-1">This draft continues an earlier campaign series. Contacts already processed in this delivery mode or still in an active group will be skipped automatically.</p>
                         </div>
                     )}
                     <div className="grid gap-4 md:grid-cols-2">

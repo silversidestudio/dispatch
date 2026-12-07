@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\Contact;
+use App\Http\Controllers\DataExportController;
 use App\Models\EligibilityRecord;
 use App\Models\MailingList;
 use App\Models\Organisation;
@@ -153,6 +154,7 @@ class AudienceController extends Controller
         $filters = $r->validate([
             'search' => 'nullable|string|max:120',
             'contacts_view' => 'nullable|in:all,members,select',
+            'per_page' => 'nullable|in:25,50,100,250',
         ]);
         $search = $filters['search'] ?? '';
         $contactsView = $filters['contacts_view'] ?? 'all';
@@ -181,9 +183,9 @@ class AudienceController extends Controller
                         ->orWhereExists(fn ($q) => $q->selectRaw('1')->from('suppressions')->whereColumn('suppressions.organisation_id', 'contacts.organisation_id')->whereColumn('suppressions.email', 'contacts.email')->where('suppressions.reason', 'unsubscribed')->whereColumn('eligibility_records.recorded_at', '>', 'suppressions.created_at'));
                 })
                 ->limit(1), 'list_subscription_eligible')
-            ->orderBy('email')->paginate(25)->withQueryString();
+            ->orderBy('email')->paginate((int) ($filters['per_page'] ?? 25))->withQueryString();
 
-        return Inertia::render('list-detail', ['company' => $organisation, 'list' => [...$list->toArray(), 'subscription_url' => $organisation->public_subscriptions_enabled && $list->subscription_page_enabled && $list->subscription_token && ! $list->archived_at ? route('subscriptions.show', $list->subscription_token) : null], 'publicSubscriptionsEnabled' => (bool) $organisation->public_subscriptions_enabled, 'contacts' => $contacts, 'contactsView' => $contactsView, 'searchValue' => $search, 'allContactCount' => Contact::where('organisation_id', $organisation->id)->count(), 'listContactCount' => $list->contacts()->count(), 'eligible' => $list->archived_at ? 0 : app(AudienceService::class)->query($organisation->id, 'list', $list->id, true)->count(), 'canManage' => $canManage, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->list_id', $list->id)->latest('id')->limit(20)->get()]);
+        return Inertia::render('list-detail', ['company' => $organisation, 'list' => [...$list->toArray(), 'subscription_url' => $organisation->public_subscriptions_enabled && $list->subscription_page_enabled && $list->subscription_token && ! $list->archived_at ? route('subscriptions.show', $list->subscription_token) : null], 'publicSubscriptionsEnabled' => (bool) $organisation->public_subscriptions_enabled, 'contacts' => $contacts, 'contactsView' => $contactsView, 'searchValue' => $search, 'perPage' => (int) ($filters['per_page'] ?? 25), 'exports' => app(DataExportController::class)->recentFor($organisation), 'allContactCount' => Contact::where('organisation_id', $organisation->id)->count(), 'listContactCount' => $list->contacts()->count(), 'eligible' => $list->archived_at ? 0 : app(AudienceService::class)->query($organisation->id, 'list', $list->id, true)->count(), 'canManage' => $canManage, 'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->list_id', $list->id)->latest('id')->limit(20)->get()]);
     }
 
     public function export(Request $r, Organisation $organisation, MailingList $list)

@@ -7,6 +7,9 @@
 - Owners, administrators and campaign managers can export selected contacts or all contacts matching the current filters. List exports are limited to that list. Suppressed-address search and export are organisation-wide.
 - CSV files are streamed in bounded database chunks and spreadsheet formula prefixes are neutralised.
 - Export permissions are checked on the server. Every query is scoped to the selected organisation.
+- Contact and list screens let staff choose how many records to show per page. Export sizing is separate: choose 5,000, 10,000 or 25,000 rows per CSV part.
+- Contact, mailing-list and suppression CSV exports run through Horizon. The status panel updates while queued or processing, then provides a private ZIP download with numbered CSV files. Only the requesting user can download that export. Download files expire after seven days; the daily `dispatch:prune-data-exports` task removes expired files and old status records.
+- ZIP exports require the PHP Zip extension and a running queue worker. The database migration creates the private export-status table. Files are stored on Laravel's private `local` disk, not in the public web directory.
 
 ## Removing a contact from a list
 
@@ -18,13 +21,15 @@ The contact detail page offers “Record a new subscription” only when the org
 
 After a genuine new request is recorded, Dispatch clears its active unsubscribe block and records the old suppression details in the audit log. The new consent applies only to the chosen list; contacts remain ineligible for other lists unless they have separate consent there. This tool cannot undo hard bounces, complaints, objections or administrative blocks. A provider may also keep its own suppression record, which Dispatch does not remove. The operator must have a genuine new request; clicking the control by itself does not create permission.
 
-## Live campaign batches
+## Campaign batches
 
-The campaign editor offers live SendGrid batch sizes of 50, 100, 250, 500, 1,000, 2,500, 5,000, 7,500, 10,000 or 20,000 recipients. SendGrid campaigns must select a batch size. By default, the full eligible audience is sent in batches: the first batch is released after campaign preparation, then each later batch waits for the configured platform interval after the previous batch finishes submitting or reaches terminal local outcomes. The interval defaults to seven hours and is set with `DISPATCH_CAMPAIGN_PACING_INTERVAL_HOURS`; clients cannot change it. Each campaign stores its interval when scheduled. Simulation is never delayed.
+The campaign editor offers batch sizes of 50, 100, 250, 500, 1,000, 2,000, 2,500, 3,000, 5,000, 7,500, 10,000 or 20,000 recipients. SendGrid's automatic warm-up policy may offer fewer choices at the current stage. By default, the full eligible audience is sent in batches: the first batch is released after campaign preparation, then each later batch waits for the configured workspace interval after the previous batch finishes submitting or reaches terminal local outcomes.
+
+Workspace owners and administrators can set the live interval in Workspace settings (1–168 hours). It defaults to the platform value `DISPATCH_CAMPAIGN_PACING_INTERVAL_HOURS` (7 hours) until the workspace saves its own value. They can also set a simulation interval in minutes (0 turns simulation pacing off; for example, 5 releases each next simulation group five minutes after the prior group completes). Simulation uses the same batch sizes but never contacts SendGrid or SMTP. A configured interval is copied into each campaign when scheduled, so changing a workspace setting affects new campaigns only.
 
 **Send one group only** changes this to one batch total, then stops. The campaign screen offers **Send to remaining people** to prepare another draft against the same audience. That next snapshot excludes recipients already accepted by a live provider, whose submission is uncertain, or who remain in another active wave. The campaign series uses the same content and audience by default; the user reviews and schedules each follow-up explicitly. Follow-up waves cannot be scheduled while another wave is active or until the platform interval has elapsed since the previous accepted or uncertain live submissions. The daily SendGrid warm-up budget still applies across all campaigns.
 
-The workspace owner or administrator can set a lower maximum campaign audience in Workspace settings. The deployment value `DISPATCH_MAX_CAMPAIGN_RECIPIENTS` is the platform ceiling (default 65,000); no workspace can raise its limit above it. The limit and interval are stored in each scheduled campaign snapshot, so later settings changes affect new campaigns only.
+The workspace owner or administrator can set a lower maximum campaign audience in Workspace settings. The deployment value `DISPATCH_MAX_CAMPAIGN_RECIPIENTS` is the platform ceiling (default 65,000); no workspace can raise its limit above it. The limit and pacing values are stored in each scheduled campaign snapshot, so later settings changes affect new campaigns only.
 
 Recipient snapshots and BI pacing preparation run in background jobs. Recipient batches are assigned durably and idempotently. Horizon receives jobs only for the active batch; the existing provider rate limiter, eligibility checks, suppression checks, account readiness checks and retry handling still apply to every recipient. A paused, cancelled or failed campaign does not release later batches.
 
@@ -32,7 +37,7 @@ This setting controls the Dispatch release schedule. It does not override a deli
 
 ## Verification
 
-The feature tests cover tenant-scoped contact and suppression exports, filtered search, safe CSV values, list-only removal, restricted re-subscription, snapshot wave assignment, and seven-hour queue release timing. See `tests/Feature/ContactsTest.php` and `tests/Feature/CampaignDeliveryTest.php`.
+The feature tests cover tenant-scoped contact and suppression exports, filtered search, safe CSV values, list-only removal, restricted re-subscription, snapshot wave assignment, workspace pacing permissions, and live/simulation queue release timing. See `tests/Feature/ContactsTest.php`, `tests/Feature/FoundationTest.php` and `tests/Feature/CampaignDeliveryTest.php`.
 # Large-list campaign waves
 
 Campaigns can be sent in waves without splitting the underlying mailing list. A live campaign keeps an immutable recipient snapshot. **Send one group only** sends up to the selected group size and then stops. The **Send to remaining people** action creates a follow-up draft from that completed, cancelled or failed live campaign and retains the same audience and campaign series.

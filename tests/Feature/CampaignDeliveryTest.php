@@ -112,6 +112,41 @@ it('assigns live recipients to fixed-size pacing waves during the background sna
 
     expect($campaign->recipients()->orderBy('id')->pluck('pacing_batch')->all())->toBe([1, 1, 2]);
 });
+it('assigns and releases simulation batches using the workspace minute interval', function () {
+    Queue::fake();
+    [, $organisation, $campaign] = preparedCampaign();
+    $organisation->forceFill(['simulation_pacing_interval_minutes' => 5])->save();
+    $campaign->update([
+        'status' => 'scheduled',
+        'delivery_mode' => 'simulation',
+        'pacing_batch_size' => 2,
+        'recipient_snapshot_status' => 'building',
+        'recipient_snapshot_max_contact_id' => Contact::where('organisation_id', $organisation->id)->max('id'),
+        'snapshot' => [
+            'delivery_mode' => 'simulation',
+            'pacing' => ['batch_size' => 2, 'interval_minutes' => 5],
+            'audience' => ['type' => 'list', 'id' => $campaign->audience_id, 'rules' => null],
+        ],
+    ]);
+
+    buildCampaignRecipientSnapshot($campaign);
+    expect($campaign->recipients()->orderBy('id')->pluck('pacing_batch')->all())->toBe([1, 1, 2]);
+
+    $campaign->update(['status' => 'processing', 'pacing_current_batch' => 1]);
+    $campaign->recipients()->where('pacing_batch', 1)->update(['status' => 'accepted']);
+    $nextBatchRecipient = $campaign->recipients()->where('pacing_batch', 2)->firstOrFail();
+
+    (new QueueCampaignRecipients($campaign->id))->handle();
+    expect($campaign->fresh()->pacing_next_batch_at->diffInSeconds(now()->addMinutes(5)))->toBeLessThanOrEqual(1)
+        ->and($nextBatchRecipient->fresh()->queue_reserved_at)->toBeNull();
+
+    $this->travel(5)->minutes();
+    $this->travel(2)->seconds();
+    (new QueueCampaignRecipients($campaign->id))->handle();
+    expect($campaign->fresh()->pacing_current_batch)->toBe(2)
+        ->and($campaign->fresh()->pacing_next_batch_at)->toBeNull()
+        ->and($nextBatchRecipient->fresh()->queue_reserved_at)->not->toBeNull();
+});
 it('uses the configured platform interval after a live pacing wave finishes', function () {
     Queue::fake();
     config(['dispatch.campaign_queue.pacing_interval_hours' => 3]);
@@ -169,7 +204,7 @@ it('applies the workspace recipient cap and freezes it into a scheduled campaign
     $organisation->forceFill(['max_campaign_recipients' => 1])->save();
     expect(app(CampaignRecipientLimit::class)->forCampaign($campaign->fresh()))->toBe(2);
 });
-it('schedules native campaigns directly from draft without synchronously counting the audience', function () {
+it('schedules simulation campaigns directly without synchronously counting or pacing the audience by default', function () {
     Queue::fake();
     config(['dispatch.campaign_queue.pacing_interval_hours' => 5]);
     [$user, $organisation, $campaign] = preparedCampaign();
@@ -181,7 +216,7 @@ it('schedules native campaigns directly from draft without synchronously countin
     $service->schedule($campaign->fresh(), now());
 
     expect($campaign->fresh()->status)->toBe('scheduled')
-        ->and($campaign->fresh()->snapshot['pacing']['interval_hours'])->toBe(5)
+        ->and($campaign->fresh()->snapshot['pacing']['interval_minutes'])->toBe(0)
         ->and($campaign->fresh()->recipient_snapshot_status)->toBe('building')
         ->and($campaign->fresh()->recipient_snapshot_processed)->toBe(0)
         ->and($campaign->recipients()->count())->toBe(0);
