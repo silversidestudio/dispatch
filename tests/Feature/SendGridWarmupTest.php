@@ -49,6 +49,8 @@ it('automatically limits the editor and rejects a batch above the current warm-u
         'sendgrid_account_started_at' => now()->subDays(35)->toDateString(),
         'sendgrid_warmup_ip_type' => 'shared',
         'sendgrid_warmup_started_at' => now()->subDays(21),
+        'sendgrid_warmup_stage_index' => 3,
+        'sendgrid_health_checked_at' => now(),
     ])->save();
     $identity = SendingIdentity::create(['organisation_id' => $organisation->id, 'name' => 'Sender', 'email' => 'sender@example.test', 'domain' => 'example.test']);
     $list = MailingList::create(['organisation_id' => $organisation->id, 'name' => 'Audience']);
@@ -188,7 +190,7 @@ it('counts existing live SendGrid submissions from earlier the same day on first
     expect(fn () => app(SendGridWarmupGuard::class)->reserve($organisation->id, 'new-correlation'))->toThrow(WarmupSubmissionBlocked::class, 'warmup_daily_limit_reached');
 });
 
-it('starts at the first stage until a real live submission starts the ramp, then raises the cap by configured age', function () {
+it('starts the ramp on first submission and does not advance on elapsed time alone', function () {
     $organisation = warmupOrganisation();
     $guard = app(SendGridWarmupGuard::class);
 
@@ -205,7 +207,7 @@ it('starts at the first stage until a real live submission starts the ramp, then
         ->and($guard->dailyLimit($organisation))->toBe(50);
 
     $organisation->forceFill(['sendgrid_warmup_started_at' => now()->subDays(7)])->save();
-    expect($guard->dailyLimit($organisation->fresh()))->toBe(100);
+    expect($guard->dailyLimit($organisation->fresh()))->toBe(50);
 });
 
 it('holds all live SendGrid submissions while warm-up is paused', function () {
@@ -221,7 +223,7 @@ it('holds all live SendGrid submissions while warm-up is paused', function () {
 
 it('freezes warm-up progression while live sending is paused', function () {
     $organisation = warmupOrganisation(14);
-    $organisation->forceFill(['sendgrid_warmup_paused_at' => now(), 'sendgrid_warmup_pause_reason' => 'Review'])->save();
+    $organisation->forceFill(['sendgrid_warmup_paused_at' => now(), 'sendgrid_warmup_pause_reason' => 'Review', 'sendgrid_warmup_stage_index' => 2])->save();
     $guard = app(SendGridWarmupGuard::class);
 
     expect($guard->dailyLimit($organisation))->toBe(250);

@@ -32,7 +32,7 @@ function sgFixture(): array
     Http::preventStrayRequests();
     config(['dispatch.pilot.enabled' => false, 'dispatch.provider' => 'sendgrid', 'dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test-key-not-real', 'dispatch.sendgrid.live_enabled' => true, 'dispatch.sendgrid.webhook_key' => 'test-key', 'app.url' => 'https://dispatch.example.test']);
     [$u,$o,$c] = preparedCampaign();
-    $o->forceFill(['sendgrid_api_key' => 'test-key-not-real', 'sendgrid_webhook_key' => 'test-key', 'open_tracking_enabled' => true, 'click_tracking_enabled' => true, 'tracking_reviewed_at' => now(), 'tracking_review_evidence' => 'Test approval fixture only', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
+    $o->forceFill(['sendgrid_api_key' => 'test-key-not-real', 'sendgrid_webhook_key' => 'test-key', 'open_tracking_enabled' => true, 'click_tracking_enabled' => true, 'tracking_reviewed_at' => now(), 'tracking_review_evidence' => 'Test approval fixture only', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90), 'sendgrid_health_checked_at' => now()])->save();
     SendingIdentity::whereKey($c->sending_identity_id)->update(['provider_authorised' => true, 'verification_status' => 'verified', 'verified_at' => now()]);
     $c->update(['delivery_mode' => 'sendgrid_live', 'open_tracking' => true, 'click_tracking' => true]);
     $s = app(CampaignService::class);
@@ -113,7 +113,7 @@ it('builds a v3 sandbox request with explicit tracking and unsubscribe headers',
     config(['dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test', 'dispatch.sendgrid.live_enabled' => false]);
     Http::fake(['api.sendgrid.com/v3/mail/send' => Http::response([], 200)]);
     $o = Organisation::create(['name' => 'Sandbox']);
-    $o->forceFill(['sendgrid_api_key' => 'company-test', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
+    $o->forceFill(['sendgrid_api_key' => 'company-test', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90), 'sendgrid_health_checked_at' => now()])->save();
     $m = new DeliveryMessage('correlation', 'to@example.test', 'from@example.test', 'Subject', '<p>Safe</p>', 'Safe', null, true, false, false, false, ['List-Unsubscribe' => '<https://example.test/one-click/token>', 'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click'], organisationId: $o->id, credentialFingerprint: $o->sendGridCredentialFingerprint());
     $result = app(SendGridDeliveryProvider::class)->submit($m, 1);
     expect($result->outcome)->toBe('sandbox_validated');
@@ -123,7 +123,7 @@ it('classifies provider responses conservatively', function (int $code, string $
     config(['dispatch.pilot.enabled' => false, 'dispatch.sendgrid.enabled' => true, 'dispatch.sendgrid.api_key' => 'test', 'dispatch.sendgrid.live_enabled' => true]);
     Http::fake(['*' => Http::response([], $code, ['X-Message-Id' => 'id', 'Retry-After' => '20'])]);
     $o = Organisation::create(['name' => 'Live test']);
-    $o->forceFill(['sendgrid_api_key' => 'company-test', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
+    $o->forceFill(['sendgrid_api_key' => 'company-test', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90), 'sendgrid_health_checked_at' => now()])->save();
     $m = new DeliveryMessage('id', 'to@example.test', 'from@example.test', 'Subject', 'HTML', 'Text', null, false, true, organisationId: $o->id, credentialFingerprint: $o->sendGridCredentialFingerprint());
     expect(app(SendGridDeliveryProvider::class)->submit($m, 1)->outcome)->toBe($outcome);
 })->with([[202, 'accepted'], [401, 'rejected'], [403, 'rejected'], [400, 'rejected'], [429, 'deferred'], [500, 'uncertain'], [408, 'uncertain']]);

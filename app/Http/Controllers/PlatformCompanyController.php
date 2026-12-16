@@ -12,11 +12,13 @@ use App\Models\SendingIdentity;
 use App\Models\User;
 use App\Services\MembershipService;
 use App\Services\SendGridWarmupGuard;
+use App\Services\SendGridWarmupHealth;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
 class PlatformCompanyController extends Controller
@@ -71,6 +73,8 @@ class PlatformCompanyController extends Controller
             'native_ip_warmup_confirmed' => ['required', 'boolean'],
             'paused' => ['required', 'boolean'],
             'pause_reason' => ['nullable', 'string', 'max:500', 'required_if:paused,1'],
+            'clear_health_hold' => ['sometimes', 'boolean'],
+            'health_review_note' => ['nullable', 'string', 'min:10', 'max:500', 'required_if:clear_health_hold,1'],
         ]);
 
         DB::transaction(function () use ($organisation, $data) {
@@ -81,16 +85,37 @@ class PlatformCompanyController extends Controller
                     ? $locked->sendgrid_warmup_started_at->copy()
                     : Carbon::parse($warmupDate, 'UTC')->startOfDay())
                 : null;
-            if ($locked->sendgrid_warmup_paused_at && ! $data['paused'] && $warmupStartedAt) {
-                // Paused time does not count toward a later warm-up stage.
-                $warmupStartedAt->addSeconds((int) $locked->sendgrid_warmup_paused_at->diffInSeconds(now()));
+            $stageStartedAt = $locked->sendgrid_warmup_stage_started_at;
+            if ($locked->sendgrid_warmup_paused_at && ! $data['paused']) {
+                // Paused time does not count toward the current stage.
+                $pausedSeconds = max(0, now('UTC')->timestamp - $locked->sendgrid_warmup_paused_at->timestamp);
+                $warmupStartedAt?->addSeconds($pausedSeconds);
+                $stageStartedAt?->addSeconds($pausedSeconds);
+            }
+            if ($data['clear_health_hold'] ?? false) {
+                if (! $locked->sendgrid_health_hold_at) {
+                    throw ValidationException::withMessages(['clear_health_hold' => 'There is no health hold to clear.']);
+                }
+                $health = app(SendGridWarmupHealth::class)->assess($locked);
+                if ($health['status'] === 'unhealthy') {
+                    throw ValidationException::withMessages(['clear_health_hold' => 'Feedback still exceeds a health threshold. Review the results before resuming.']);
+                }
+                $locked->forceFill([
+                    'sendgrid_health_hold_at' => null,
+                    'sendgrid_health_hold_reason' => null,
+                    'sendgrid_health_summary' => $health,
+                    'sendgrid_health_checked_at' => now('UTC'),
+                ]);
+                $stageStartedAt = now('UTC');
+                AuditLog::record('sendgrid.warmup_health_hold_cleared', $locked->id, ['note' => $data['health_review_note']]);
             }
             $locked->forceFill([
                 'sendgrid_account_started_at' => $data['account_started_at'] ?? null,
                 'sendgrid_warmup_ip_type' => $data['ip_type'],
                 'sendgrid_native_warmup_confirmed_at' => $data['ip_type'] === 'dedicated' && $data['native_ip_warmup_confirmed'] ? now() : null,
-                'sendgrid_warmup_started_at' => $warmupStartedAt,
-                'sendgrid_warmup_paused_at' => $data['paused'] ? now() : null,
+                'sendgrid_warmup_started_at' => $warmupStartedAt ?? $locked->sendgrid_warmup_started_at,
+                'sendgrid_warmup_stage_started_at' => $stageStartedAt,
+                'sendgrid_warmup_paused_at' => $data['paused'] ? ($locked->sendgrid_warmup_paused_at ?? now('UTC')) : null,
                 'sendgrid_warmup_pause_reason' => $data['paused'] ? trim($data['pause_reason']) : null,
                 'sendgrid_warmup_reviewed_at' => now(),
             ])->save();

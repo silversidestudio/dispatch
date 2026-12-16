@@ -24,7 +24,7 @@ function preparedCampaign(): array
 {
     $u = User::factory()->create();
     $o = workspaceFor($u);
-    $o->forceFill(['postal_address' => '1 Example Street, London', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90)])->save();
+    $o->forceFill(['postal_address' => '1 Example Street, London', 'sendgrid_account_started_at' => now()->subDays(90)->toDateString(), 'sendgrid_warmup_ip_type' => 'shared', 'sendgrid_warmup_started_at' => now()->subDays(90), 'sendgrid_warmup_stage_index' => 4, 'sendgrid_health_checked_at' => now()])->save();
     $l = MailingList::create(['organisation_id' => $o->id, 'name' => 'Newsletter']);
     foreach (['success@example.test', 'temporary@example.test', 'permanent@example.test', 'unknown@example.test'] as $email) {
         $c = contactFor($o, $email);

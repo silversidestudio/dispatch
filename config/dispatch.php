@@ -1,6 +1,6 @@
 <?php
 
-$sendGridWarmupStages = collect(explode(',', (string) env('DISPATCH_SENDGRID_WARMUP_STAGES', '0:50,7:100,14:250,21:500,28:1000,35:2500,42:5000,49:7500,56:10000')))
+$sendGridWarmupStages = collect(explode(',', (string) env('DISPATCH_SENDGRID_WARMUP_STAGES', '0:50,7:100,14:250,21:500,28:1000,38:2000,49:3000,60:5000,72:7500,84:10000')))
     ->map(function (string $stage) {
         $parts = array_map('trim', explode(':', $stage, 2));
         if (count($parts) !== 2 || ! is_numeric($parts[0]) || ! is_numeric($parts[1])) {
@@ -19,6 +19,15 @@ return [
     'provider' => env('DISPATCH_DELIVERY_PROVIDER', 'simulation'),
     'max_recipients' => max(1, (int) env('DISPATCH_MAX_CAMPAIGN_RECIPIENTS', 65000)), 'retry_seconds' => 30,
     'sendgrid_warmup' => [
+        'health' => [
+            'window_days' => max(3, (int) env('DISPATCH_SENDGRID_HEALTH_WINDOW_DAYS', 7)),
+            'minimum_recipients' => max(1, (int) env('DISPATCH_SENDGRID_HEALTH_MIN_RECIPIENTS', 50)),
+            'minimum_active_days' => max(1, (int) env('DISPATCH_SENDGRID_HEALTH_MIN_ACTIVE_DAYS', 3)),
+            'bounce_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_BOUNCE_PERCENT', 2)),
+            'complaint_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_COMPLAINT_PERCENT', 0.1)),
+            'deferred_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_DEFERRED_PERCENT', 5)),
+            'blocked_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_BLOCKED_PERCENT', 2)),
+        ],
         'maximum_daily_limit' => max(1, (int) env('DISPATCH_SENDGRID_WARMUP_MAX_DAILY_LIMIT', 20000)),
         'stages' => $sendGridWarmupStages ?: [['day' => 0, 'daily_limit' => 50]],
     ],

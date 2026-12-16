@@ -19,6 +19,7 @@ use App\Models\User;
 use App\Models\WebhookBatch;
 use App\Services\BiIntegrationAccess;
 use App\Services\SendGridSubmissionService;
+use App\Services\SendGridWarmupHealth;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
@@ -70,6 +71,16 @@ Artisan::command('development:verify {email}', function () {
     AuditLog::create(['user_id' => $u->id, 'action' => 'development.email_verified']);
     $this->info('Local account verified.');
 })->purpose('Verify a local development account without sending email');
+
+Artisan::command('dispatch:review-sendgrid-health', function () {
+    Organisation::whereNotNull('sendgrid_warmup_started_at')->orderBy('id')->chunkById(100, function ($organisations) {
+        foreach ($organisations as $organisation) {
+            app(SendGridWarmupHealth::class)->refresh($organisation->id);
+        }
+    });
+    $this->info('SendGrid warm-up health reviews completed.');
+})->purpose('Review live SendGrid feedback and advance or hold warm-up stages');
+Schedule::command('dispatch:review-sendgrid-health')->everyFiveMinutes()->withoutOverlapping();
 
 Artisan::command('dispatch:tick', function () {
     app(PumpCampaigns::class)->handle();

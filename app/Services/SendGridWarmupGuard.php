@@ -30,6 +30,14 @@ class SendGridWarmupGuard
         if ($organisation->sendgrid_warmup_paused_at) {
             return 'Live SendGrid sending is paused'.($organisation->sendgrid_warmup_pause_reason ? ': '.$organisation->sendgrid_warmup_pause_reason : '.');
         }
+        if ($organisation->sendgrid_health_hold_at) {
+            return 'Live SendGrid sending is held for a health review. A platform administrator must review the feedback.';
+        }
+        $started = $organisation->sendgrid_warmup_started_at;
+        $checked = $organisation->sendgrid_health_checked_at;
+        if ($started && ($checked ?? $started)->lt(now('UTC')->subMinutes(15))) {
+            return 'SendGrid health checks are overdue. Check the scheduler before sending.';
+        }
         if ($organisation->sendgrid_account_started_at?->isFuture()) {
             return 'The SendGrid account start date must be today or earlier.';
         }
@@ -42,28 +50,17 @@ class SendGridWarmupGuard
         return $this->configurationError($organisation) === null;
     }
 
-    /** The cap is derived from elapsed time after the first live attempt. */
+    /** Only the stage approved by the scheduled health review can set the cap. */
     public function dailyLimit(Organisation $organisation): int
     {
-        $maximum = max(1, (int) config('dispatch.sendgrid_warmup.maximum_daily_limit', 20000));
         $stages = $this->stages();
-        $startedAt = $organisation->sendgrid_warmup_started_at;
-        $reference = $organisation->sendgrid_warmup_paused_at ?? now('UTC');
-        $day = $startedAt ? $this->elapsedRampDays($startedAt, $reference) : 0;
-        $limit = (int) $stages[0]['daily_limit'];
-
-        foreach ($stages as $stage) {
-            if ($day < (int) $stage['day']) {
-                break;
-            }
-            $limit = (int) $stage['daily_limit'];
-        }
-
-        return min($limit, $maximum);
+        $index = (int) $organisation->sendgrid_warmup_stage_index;
+        // An invalid stage after a configuration change falls back to the first stage.
+        return (int) ($stages[$index]['daily_limit'] ?? $stages[0]['daily_limit']);
     }
 
     /** @return array<int, array{day:int,daily_limit:int}> */
-    private function stages(): array
+    public function stages(): array
     {
         $maximum = max(1, (int) config('dispatch.sendgrid_warmup.maximum_daily_limit', 20000));
         $stages = collect(config('dispatch.sendgrid_warmup.stages', []))
@@ -139,12 +136,8 @@ class SendGridWarmupGuard
         $startedAt = $organisation->sendgrid_warmup_started_at;
         $reference = $organisation->sendgrid_warmup_paused_at ?? now('UTC');
         $day = $startedAt ? $this->elapsedRampDays($startedAt, $reference) : 0;
-        $currentStage = 0;
-        foreach ($stages as $index => $stage) {
-            if ($day >= (int) $stage['day']) {
-                $currentStage = $index;
-            }
-        }
+        $currentStage = isset($stages[(int) $organisation->sendgrid_warmup_stage_index])
+            ? (int) $organisation->sendgrid_warmup_stage_index : 0;
         $nextStage = $stages[$currentStage + 1] ?? null;
         $dailyLimit = $this->dailyLimit($organisation);
         $configured = $this->configured($organisation);
@@ -161,6 +154,11 @@ class SendGridWarmupGuard
             'stage_number' => $currentStage + 1,
             'stage_count' => count($stages),
             'next_stage_day' => $nextStage['day'] ?? null,
+            'stage_started_at' => $organisation->sendgrid_warmup_stage_started_at?->toDateTimeString(),
+            'health' => $organisation->sendgrid_health_summary,
+            'health_checked_at' => $organisation->sendgrid_health_checked_at?->toDateTimeString(),
+            'health_hold_at' => $organisation->sendgrid_health_hold_at?->toDateTimeString(),
+            'health_hold_reason' => $organisation->sendgrid_health_hold_reason,
             'daily_limit' => $dailyLimit,
             'maximum_batch_size' => $dailyLimit,
             'allowed_batch_sizes' => $this->allowedBatchSizes($organisation),
@@ -213,6 +211,7 @@ class SendGridWarmupGuard
             }
             if (! $organisation->sendgrid_warmup_started_at) {
                 $organisation->sendgrid_warmup_started_at = now('UTC');
+                $organisation->sendgrid_warmup_stage_started_at = now('UTC');
                 $organisation->save();
             }
             $day = now('UTC')->toDateString();

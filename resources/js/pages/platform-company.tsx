@@ -43,6 +43,11 @@ export default function Company({
         pause_reason: string | null;
         stages: { day: number; daily_limit: number }[];
         reviewed_at: string | null;
+        stage_started_at: string | null;
+        health_checked_at: string | null;
+        health_hold_at: string | null;
+        health_hold_reason: string | null;
+        health: { status: string; counts: Record<string, number>; rates: Record<string, number | null>; reasons: string[]; window_days: number } | null;
     };
     counts: Record<string, number>;
     deliveryActivity: { type: string; total: number; simulated: boolean }[];
@@ -64,6 +69,8 @@ export default function Company({
         native_ip_warmup_confirmed: sendGridWarmup.native_warmup_confirmed,
         paused: Boolean(sendGridWarmup.paused_at),
         pause_reason: sendGridWarmup.pause_reason ?? '',
+        clear_health_hold: false as boolean,
+        health_review_note: '',
     });
     const { flash, errors } = usePage<SharedData>().props;
     return (
@@ -107,7 +114,16 @@ export default function Company({
                         {' · '}
                         {sendGridWarmup.daily_used.toLocaleString()} of {sendGridWarmup.daily_limit?.toLocaleString() ?? '—'} daily submissions reserved today.
                     </p>
-                    {sendGridWarmup.next_stage_day !== null && <p className="mt-1 text-muted-foreground">Next stage starts on ramp day {sendGridWarmup.next_stage_day + 1}, if the ramp is not paused.</p>}
+                    {sendGridWarmup.next_stage_day !== null && <p className="mt-1 text-muted-foreground">Next increase requires the minimum time at this stage and healthy feedback.</p>}
+                    {sendGridWarmup.health && (
+                        <div className="mt-3 space-y-1 border-t pt-3">
+                            <p className="font-medium">Feedback health · {readableLabel(sendGridWarmup.health.status)}</p>
+                            <p className="text-muted-foreground">Last {sendGridWarmup.health.window_days} days · {sendGridWarmup.health.counts.delivered.toLocaleString()} delivered · {sendGridWarmup.health.counts.observed.toLocaleString()} recipients with feedback · {sendGridWarmup.health.counts.active_days} active days</p>
+                            <p className="text-muted-foreground">{Object.entries(sendGridWarmup.health.rates).map(([label, rate]) => `${readableLabel(label)} ${rate === null ? 'N/A' : rate.toFixed(2) + '%'}`).join(' · ')}</p>
+                            <p className="text-xs text-muted-foreground">Checked {sendGridWarmup.health_checked_at ?? 'not yet'}. Rates use recipients with feedback.</p>
+                        </div>
+                    )}
+                    {sendGridWarmup.health_hold_at && <p className="mt-2 font-medium text-amber-700 dark:text-amber-400">Health hold · {sendGridWarmup.health_hold_reason}</p>}
                     {sendGridWarmup.configuration_error && <p className="mt-2 text-amber-700 dark:text-amber-400">{sendGridWarmup.configuration_error}</p>}
                     <p className="mt-3 text-muted-foreground">Current progression: {sendGridWarmup.stages.map((stage) => `${stage.daily_limit.toLocaleString()}/day from day ${stage.day + 1}`).join(' · ')}. This is Dispatch’s conservative policy, not a SendGrid-published schedule.</p>
                 </div>
@@ -115,7 +131,7 @@ export default function Company({
                     className="grid max-w-3xl gap-4 md:grid-cols-2"
                     onSubmit={(event) => {
                         event.preventDefault();
-                        warmup.patch(`${base}/sendgrid-warmup`);
+                        warmup.patch(`${base}/sendgrid-warmup`, { onSuccess: () => warmup.reset('clear_health_hold', 'health_review_note') });
                     }}
                 >
                     <div>
@@ -134,7 +150,7 @@ export default function Company({
                     <div>
                         <Label htmlFor="sendgrid-warmup-start">Ramp started on</Label>
                         <Input id="sendgrid-warmup-start" type="date" value={warmup.data.warmup_started_at} onChange={(event) => warmup.setData('warmup_started_at', event.target.value)} />
-                        <p className="mt-1 text-xs text-muted-foreground">Leave blank for a new account; Dispatch starts day one when the first live email is submitted. Backdate only after reviewing real sending history.</p>
+                        <p className="mt-1 text-xs text-muted-foreground">The first live submission starts the ramp. Stage increases require elapsed time and healthy feedback. Changing this date cannot skip stages.</p>
                     </div>
                     {warmup.data.ip_type === 'dedicated' && <div className="space-y-2">
                         <label className="flex items-center gap-2 text-sm font-medium">
@@ -150,6 +166,16 @@ export default function Company({
                         </label>
                         {warmup.data.paused && <div><Label htmlFor="sendgrid-pause-reason">Reason</Label><Input id="sendgrid-pause-reason" value={warmup.data.pause_reason} onChange={(event) => warmup.setData('pause_reason', event.target.value)} required /></div>}
                     </div>
+                    {sendGridWarmup.health_hold_at && <div className="space-y-2 md:col-span-2">
+                        <label className="flex items-center gap-2 text-sm font-medium">
+                            <input type="checkbox" checked={warmup.data.clear_health_hold} onChange={(event) => warmup.setData('clear_health_hold', event.target.checked)} />
+                            Clear health hold after reviewing feedback
+                        </label>
+                        {warmup.data.clear_health_hold && <div>
+                            <Label htmlFor="health-review-note">Review note</Label>
+                            <Input id="health-review-note" value={warmup.data.health_review_note} onChange={(event) => warmup.setData('health_review_note', event.target.value)} required minLength={10} />
+                        </div>}
+                    </div>}
                     <div className="md:col-span-2">
                         <Errors errors={warmup.errors} />
                         <Button disabled={warmup.processing}>Save warm-up settings</Button>

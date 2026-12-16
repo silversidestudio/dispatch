@@ -184,7 +184,7 @@ export default function Editor({
                                 <>
                                     <p>Automatic warm-up stage <strong>{sendGridWarmup.stage_number} of {sendGridWarmup.stage_count}</strong> · up to <strong>{sendGridWarmup.daily_limit?.toLocaleString()}</strong> submissions today.</p>
                                     <p className="mt-1">Used today: <strong>{sendGridWarmup.daily_used.toLocaleString()}</strong> · remaining: <strong>{sendGridWarmup.daily_remaining.toLocaleString()}</strong>.</p>
-                                    {sendGridWarmup.next_stage_day !== null && <p className="mt-1 text-muted-foreground">The next daily maximum becomes available on ramp day {sendGridWarmup.next_stage_day + 1}.</p>}
+                                    {sendGridWarmup.next_stage_day !== null && <p className="mt-1 text-muted-foreground">The next increase requires time at this stage and healthy delivery feedback.</p>}
                                 </>
                             )}
                             <p className="mt-1 text-muted-foreground">The available batch choices are limited by this stage, and the daily allowance is shared across campaigns. The ramp starts with the first live submission; unused days before that do not increase the limit.</p>
