@@ -134,7 +134,15 @@ class CampaignController extends Controller
         if ($campaign) {
             $this->scope($organisation, $campaign, 'manageCampaigns');
             abort_if($campaign->archived_at, 422, 'Restore this campaign before editing it.');
-        }$d = $r->validate(['delivery_mode' => 'sometimes|in:simulation,sendgrid_sandbox,sendgrid_live,smtp_live', 'open_tracking' => 'sometimes|boolean', 'click_tracking' => 'sometimes|boolean', 'single_wave_only' => 'sometimes|boolean', 'pacing_batch_size' => ['nullable', Rule::in(Campaign::PACING_BATCH_SIZES)], 'name' => 'required|string|max:120', 'subject' => 'required|string|max:255', 'preview_text' => 'nullable|string|max:255', 'sending_identity_id' => ['required', 'integer', Rule::exists('sending_identities', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')], 'reply_to' => 'nullable|email:rfc|max:254', 'audience_type' => 'required|in:list,segment', 'audience_id' => 'required|integer', 'html' => 'required|string|max:200000', 'text_body' => 'required|string|max:100000']);
+        }$d = $r->validate(['delivery_mode' => 'sometimes|in:simulation,sendgrid_sandbox,sendgrid_live,smtp_live', 'open_tracking' => 'sometimes|boolean', 'click_tracking' => 'sometimes|boolean', 'single_wave_only' => 'sometimes|boolean', 'pacing_auto_growth' => 'sometimes|boolean', 'pacing_batch_size' => ['nullable', Rule::in(Campaign::PACING_BATCH_SIZES)], 'name' => 'required|string|max:120', 'subject' => 'required|string|max:255', 'preview_text' => 'nullable|string|max:255', 'sending_identity_id' => ['required', 'integer', Rule::exists('sending_identities', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')], 'reply_to' => 'nullable|email:rfc|max:254', 'audience_type' => 'required|in:list,segment', 'audience_id' => 'required|integer', 'html' => 'required|string|max:200000', 'text_body' => 'required|string|max:100000']);
+        $d['pacing_auto_growth'] = (bool) ($d['pacing_auto_growth'] ?? false);
+        if ($d['pacing_auto_growth']) {
+            if (($d['delivery_mode'] ?? 'sendgrid_live') !== 'sendgrid_live' || ($d['single_wave_only'] ?? false)) {
+                throw ValidationException::withMessages(['pacing_auto_growth' => 'Automatic growth requires a full SendGrid campaign.']);
+            }
+            // Recipients are prepared in groups of 50 and combined into waves at release time.
+            $d['pacing_batch_size'] = 50;
+        }
         $smtpAllowed = app(SmtpDeliveryAccess::class)->allows($organisation->id);
         if (($d['delivery_mode'] ?? null) === 'smtp_live' && ! $smtpAllowed) {
             throw ValidationException::withMessages(['delivery_mode' => 'Campaign SMTP is not enabled for this workspace.']);

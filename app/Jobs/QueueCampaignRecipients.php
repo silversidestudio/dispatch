@@ -6,6 +6,7 @@ use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\Organisation;
 use App\Services\CampaignService;
+use App\Services\SendGridWarmupGuard;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -56,16 +57,35 @@ class QueueCampaignRecipients implements ShouldQueue
                 || ($deliveryMode === 'simulation' && (int) ($pacing['interval_minutes'] ?? 0) > 0)
                 ? (int) ($pacing['batch_size'] ?? 0)
                 : 0;
+            $autoGrowth = $deliveryMode === 'sendgrid_live' && (bool) ($pacing['auto_growth'] ?? false);
             if ($pacingSize > 0 && $lockedCampaign->pacing_next_batch_at) {
                 if ($lockedCampaign->pacing_next_batch_at->isFuture()) {
                     return collect();
                 }
                 $lockedCampaign->update([
-                    'pacing_current_batch' => (int) $lockedCampaign->pacing_current_batch + 1,
+                    'pacing_current_batch' => $autoGrowth
+                        ? (int) $lockedCampaign->pacing_batch_end + 1
+                        : (int) $lockedCampaign->pacing_current_batch + 1,
+                    'pacing_batch_end' => null,
                     'pacing_next_batch_at' => null,
                 ]);
                 $lockedCampaign->refresh();
             }
+
+            $firstBatch = (int) $lockedCampaign->pacing_current_batch;
+            if ($autoGrowth && $lockedCampaign->pacing_batch_end === null) {
+                $organisation = Organisation::find($lockedCampaign->organisation_id);
+                if (! $organisation || ! app(SendGridWarmupGuard::class)->configured($organisation)) {
+                    return collect();
+                }
+
+                // Snapshot groups contain 50 recipients. Combine groups at each release
+                // using the current stage, while the submission guard enforces the daily budget.
+                $limit = min(max(Campaign::PACING_BATCH_SIZES), app(SendGridWarmupGuard::class)->dailyLimit($organisation));
+                $units = max(1, intdiv($limit, 50));
+                $lockedCampaign->update(['pacing_batch_end' => $firstBatch + $units - 1]);
+            }
+            $lastBatch = $autoGrowth ? (int) $lockedCampaign->pacing_batch_end : $firstBatch;
 
             $query = $lockedCampaign->recipients()
                 ->whereIn('status', ['pending', 'deferred'])
@@ -73,7 +93,7 @@ class QueueCampaignRecipients implements ShouldQueue
                 ->where(fn ($q) => $q->whereNull('queue_reserved_at')->orWhere('queue_reserved_at', '<=', $reservationExpiredBefore));
 
             if ($pacingSize > 0) {
-                $query->where('pacing_batch', (int) $lockedCampaign->pacing_current_batch);
+                $query->whereBetween('pacing_batch', [$firstBatch, $lastBatch]);
             }
 
             if ($lockedCampaign->bi_list_id) {
@@ -87,17 +107,17 @@ class QueueCampaignRecipients implements ShouldQueue
                 $lockedCampaign->recipients()->whereIn('id', $rows->pluck('id'))->update(['queue_reserved_at' => now()]);
             } elseif ($pacingSize > 0) {
                 $unfinished = $lockedCampaign->recipients()
-                    ->where('pacing_batch', (int) $lockedCampaign->pacing_current_batch)
+                    ->whereBetween('pacing_batch', [$firstBatch, $lastBatch])
                     ->whereIn('status', ['pending', 'deferred', 'submitting', 'uncertain'])
                     ->exists();
                 $hasNextBatch = $lockedCampaign->recipients()
-                    ->where('pacing_batch', '>', (int) $lockedCampaign->pacing_current_batch)
+                    ->where('pacing_batch', '>', $lastBatch)
                     ->exists();
                 if (! $unfinished && $hasNextBatch && ! $lockedCampaign->pacing_next_batch_at) {
                     $lastSubmission = DB::table('delivery_attempts')
                         ->join('campaign_recipients', 'campaign_recipients.id', '=', 'delivery_attempts.campaign_recipient_id')
                         ->where('campaign_recipients.campaign_id', $lockedCampaign->id)
-                        ->where('campaign_recipients.pacing_batch', (int) $lockedCampaign->pacing_current_batch)
+                        ->whereBetween('campaign_recipients.pacing_batch', [$firstBatch, $lastBatch])
                         ->whereNotNull('delivery_attempts.finished_at')
                         ->max('delivery_attempts.finished_at');
                     if ($deliveryMode === 'simulation') {

@@ -299,8 +299,12 @@ export default function Detail({
                 <div className="mb-5 rounded-xl border border-primary/25 bg-primary/5 p-4 text-sm" role="status">
                     <p className="font-semibold">{mode === 'simulation' ? 'Paced simulation' : 'Batched live sending'}</p>
                     <p className="text-muted-foreground mt-1">
-                        Up to {Number(campaign.pacing_batch_size).toLocaleString()} recipients per batch, with a {mode === 'simulation' ? `${simulationPacingIntervalMinutes}-minute` : `${pacingIntervalHours}-hour`} gap after each batch has finished.
-                        {campaign.pacing_assignment_status === 'building'
+                        {campaign.pacing_auto_growth && mode === 'sendgrid_live'
+                            ? `Automatic batch growth follows the current warm-up allowance, with a ${pacingIntervalHours}-hour gap after each group finishes.`
+                            : `Up to ${Number(campaign.pacing_batch_size).toLocaleString()} recipients per batch, with a ${mode === 'simulation' ? `${simulationPacingIntervalMinutes}-minute` : `${pacingIntervalHours}-hour`} gap after each batch has finished.`}
+                        {campaign.pacing_auto_growth && mode === 'sendgrid_live'
+                            ? campaign.pacing_next_batch_at ? ` Next group is scheduled for ${new Date(campaign.pacing_next_batch_at).toLocaleString()}.` : ''
+                            : campaign.pacing_assignment_status === 'building'
                             ? ' Preparing the batch schedule before sending starts.'
                             : campaign.pacing_next_batch_at
                               ? ` Next batch is scheduled for ${new Date(campaign.pacing_next_batch_at).toLocaleString()}.`

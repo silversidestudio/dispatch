@@ -214,7 +214,7 @@ class CampaignService
             };
             $c->campaign_series_id ??= (string) \Illuminate\Support\Str::uuid();
             $deliveryMode = $c->delivery_mode ?? 'simulation';
-            $pacing = ['batch_size' => $c->pacing_batch_size];
+            $pacing = ['batch_size' => $c->pacing_batch_size, 'auto_growth' => (bool) $c->pacing_auto_growth];
             if ($deliveryMode === 'simulation') {
                 $pacing['interval_minutes'] = (int) ($o->simulation_pacing_interval_minutes ?? 0);
             } elseif (in_array($deliveryMode, ['sendgrid_live', 'smtp_live'], true)) {
@@ -249,6 +249,7 @@ class CampaignService
             $c->recipient_snapshot_started_at = $c->bi_list_id ? null : now();
             $c->recipient_snapshot_finished_at = $c->bi_list_id ? now() : null;
             $c->pacing_current_batch = 1;
+            $c->pacing_batch_end = null;
             $c->pacing_next_batch_at = null;
             $c->pacing_assignment_cursor = 0;
             $c->pacing_assignment_processed = 0;

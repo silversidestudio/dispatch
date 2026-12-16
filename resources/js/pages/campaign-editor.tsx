@@ -62,6 +62,7 @@ export default function Editor({
         open_tracking: campaign?.open_tracking ?? false,
         click_tracking: campaign?.click_tracking ?? false,
         single_wave_only: campaign?.single_wave_only ?? false,
+        pacing_auto_growth: campaign?.pacing_auto_growth ?? false,
         pacing_batch_size: String(campaign?.pacing_batch_size ?? ''),
         name: campaign?.name ?? '',
         subject: campaign?.subject ?? '',
@@ -143,6 +144,7 @@ export default function Editor({
                     {canUseSimulation || canUseSmtp ? (
                         <Select label="Delivery mode" value={f.data.delivery_mode} change={(v) => {
                             f.setData('delivery_mode', v);
+                            if (v !== 'sendgrid_live') f.setData('pacing_auto_growth', false);
                             if (!['sendgrid_live', 'smtp_live', 'simulation'].includes(v)) {
                                 f.setData('single_wave_only', false);
                                 f.setData('pacing_batch_size', '');
@@ -191,9 +193,14 @@ export default function Editor({
                         </div>
                     )}
                     {pacingEnabled ? (
-                        <Select label={f.data.single_wave_only ? 'Recipients in this group' : f.data.delivery_mode === 'simulation' ? 'Simulation batch size' : 'Live campaign batch size'} value={f.data.pacing_batch_size} change={(v) => f.setData('pacing_batch_size', v)}>
+                        <Select label={f.data.single_wave_only ? 'Recipients in this group' : f.data.delivery_mode === 'simulation' ? 'Simulation batch size' : 'Live campaign batch size'} value={f.data.pacing_auto_growth ? 'auto' : f.data.pacing_batch_size} change={(v) => {
+                            f.setData('pacing_auto_growth', v === 'auto');
+                            f.setData('pacing_batch_size', v === 'auto' ? '50' : v);
+                            if (v === 'auto') f.setData('single_wave_only', false);
+                        }}>
                             <option value="">Choose a batch size</option>
-                            {f.data.pacing_batch_size && !batchSizes.includes(Number(f.data.pacing_batch_size)) && (
+                            {f.data.delivery_mode === 'sendgrid_live' && !f.data.single_wave_only && <option value="auto">Automatic growth · follow warm-up allowance</option>}
+                            {!f.data.pacing_auto_growth && f.data.pacing_batch_size && !batchSizes.includes(Number(f.data.pacing_batch_size)) && (
                                 <option value={f.data.pacing_batch_size} disabled>{Number(f.data.pacing_batch_size).toLocaleString()} · no longer approved</option>
                             )}
                             {batchSizes.map((size) => (
@@ -207,9 +214,15 @@ export default function Editor({
                     ) : f.data.delivery_mode === 'simulation' ? (
                         <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">Timed simulation batches are off. Set a simulation interval in Workspace settings to enable them.</p>
                     ) : null}
+                    {f.data.pacing_auto_growth && (
+                        <p className="mt-2 text-sm text-muted-foreground">Each group uses the current SendGrid warm-up allowance, with a {pacingIntervalHours}-hour gap after the previous group finishes. The daily limit applies across all campaigns.</p>
+                    )}
                     {pacingEnabled && (
                         <label className="mt-4 flex items-start gap-3 rounded-lg border p-4 text-sm">
-                            <input type="checkbox" className="mt-1" checked={f.data.single_wave_only} onChange={(event) => f.setData('single_wave_only', event.target.checked)} />
+                            <input type="checkbox" className="mt-1" checked={f.data.single_wave_only} onChange={(event) => {
+                                f.setData('single_wave_only', event.target.checked);
+                                if (event.target.checked) f.setData('pacing_auto_growth', false);
+                            }} />
                             <span>
                                 <span className="block font-medium">Send one group only</span>
                                 <span className="text-muted-foreground mt-1 block">Process up to the selected group size, then stop. You can prepare the next group after it finishes. Leave this off to continue through the full audience in paced batches.</span>
