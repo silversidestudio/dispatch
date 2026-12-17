@@ -8,6 +8,7 @@ import { Errors, Panel, Workspace } from '@/components/workspace';
 import { readableLabel } from '@/lib/labels';
 import { SharedData } from '@/types';
 import { router, useForm, usePage } from '@inertiajs/react';
+import { useState } from 'react';
 type Member = { id: number; name: string; email: string; role: string; status: string };
 export default function Company({
     company,
@@ -19,7 +20,9 @@ export default function Company({
     deliveryActivity,
     sendingIdentities,
     sendGridWarmup,
+    blockedEvents,
 }: {
+    blockedEvents: { id: number; campaign_id: number; occurred_at: string; category: string | null }[];
     sendingIdentities: ProviderIdentity[];
     sendGridWarmup: {
         configured: boolean;
@@ -47,7 +50,7 @@ export default function Company({
         health_checked_at: string | null;
         health_hold_at: string | null;
         health_hold_reason: string | null;
-        health: { status: string; counts: Record<string, number>; rates: Record<string, number | null>; reasons: string[]; window_days: number } | null;
+        health: { status: string; counts: Record<string, number>; rates: Record<string, number | null>; reasons: string[]; window_days: number; provider_ip_warning?: boolean } | null;
     };
     counts: Record<string, number>;
     deliveryActivity: { type: string; total: number; simulated: boolean }[];
@@ -58,6 +61,8 @@ export default function Company({
     userOptions: Member[];
 }) {
     const base = `/platform/companies/${company.id}`;
+    const [reviewEvent, setReviewEvent] = useState('');
+    const review = useForm({ note: '', confirmed: false as boolean });
     const f = useForm({ name: company.name, website: company.website ?? '', postal_address: company.postal_address ?? '' });
     const add = useForm({ user_id: '', role: 'viewer' });
     const invite = useForm({ email: '', role: 'viewer' });
@@ -120,6 +125,8 @@ export default function Company({
                             <p className="font-medium">Feedback health · {readableLabel(sendGridWarmup.health.status)}</p>
                             <p className="text-muted-foreground">Last {sendGridWarmup.health.window_days} days · {sendGridWarmup.health.counts.delivered.toLocaleString()} delivered · {sendGridWarmup.health.counts.observed.toLocaleString()} recipients with feedback · {sendGridWarmup.health.counts.active_days} active days</p>
                             <p className="text-muted-foreground">{Object.entries(sendGridWarmup.health.rates).map(([label, rate]) => `${readableLabel(label)} ${rate === null ? 'N/A' : rate.toFixed(2) + '%'}`).join(' · ')}</p>
+                            {Boolean(sendGridWarmup.health.counts.provider_ip_blocks) && <p className="text-muted-foreground">Shared IP reputation blocks · {sendGridWarmup.health.counts.provider_ip_blocks}</p>}
+                            {sendGridWarmup.health.provider_ip_warning && <p className="text-amber-700 dark:text-amber-300">Shared IP blocks are elevated. Sending can continue at the current stage while growth waits for feedback to improve.</p>}
                             <p className="text-xs text-muted-foreground">Checked {sendGridWarmup.health_checked_at ?? 'not yet'}. Rates use recipients with feedback.</p>
                         </div>
                     )}
@@ -127,6 +134,27 @@ export default function Company({
                     {sendGridWarmup.configuration_error && <p className="mt-2 text-amber-700 dark:text-amber-400">{sendGridWarmup.configuration_error}</p>}
                     <p className="mt-3 text-muted-foreground">Current progression: {sendGridWarmup.stages.map((stage) => `${stage.daily_limit.toLocaleString()}/day from day ${stage.day + 1}`).join(' · ')}. This is Dispatch’s conservative policy, not a SendGrid-published schedule.</p>
                 </div>
+                {sendGridWarmup.ip_type === 'shared' && blockedEvents.length > 0 && (
+                    <div className="mb-4 space-y-3 rounded-lg border p-4 text-sm">
+                        <p className="font-medium">Review shared IP blocks</p>
+                        <p className="text-muted-foreground">Classify a past block only when SendGrid's response confirms a shared IP reputation listing. Other blocks remain part of the health check.</p>
+                        <form className="space-y-2" onSubmit={(event) => {
+                            event.preventDefault();
+                            review.post(`${base}/sendgrid-blocks/${reviewEvent}/review`, { onSuccess: () => { setReviewEvent(''); review.reset(); } });
+                        }}>
+                            <Label htmlFor="review-block">Blocked event</Label>
+                            <select id="review-block" className="bg-background w-full rounded-md border px-3 py-2" value={reviewEvent} onChange={(event) => setReviewEvent(event.target.value)} required>
+                                <option value="">Choose an event</option>
+                                {blockedEvents.filter((event) => !event.category).map((event) => <option key={event.id} value={event.id}>Campaign {event.campaign_id} · {new Date(event.occurred_at).toLocaleString()} · Event {event.id}</option>)}
+                            </select>
+                            <Label htmlFor="review-block-note">Evidence and review note</Label>
+                            <Input id="review-block-note" value={review.data.note} onChange={(event) => review.setData('note', event.target.value)} minLength={10} required />
+                            <label className="flex items-center gap-2"><input type="checkbox" checked={review.data.confirmed} onChange={(event) => review.setData('confirmed', event.target.checked)} required /> I verified this was a shared IP reputation block.</label>
+                            <Errors errors={review.errors} />
+                            <Button disabled={!reviewEvent || review.processing}>Record review</Button>
+                        </form>
+                    </div>
+                )}
                 <form
                     className="grid max-w-3xl gap-4 md:grid-cols-2"
                     onSubmit={(event) => {

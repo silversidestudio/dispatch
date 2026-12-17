@@ -27,6 +27,7 @@ export default function Detail({
     processingStartedAt,
     recipients,
     events,
+    deliveryIssues,
     history,
     eventsPerPage,
     historyPerPage,
@@ -67,6 +68,7 @@ export default function Detail({
     processingStartedAt: string | null;
     recipients: Page<{ id: number; email: string; status: string; attempt_count: number }>;
     events: Page<{ id: number; type: string; created_at: string; simulated: boolean }>;
+    deliveryIssues: Page<{ id: number; type: string; email: string | null; occurred_at: string; smtp_code: string | null; reason: string; diagnostic: string | null }>;
     history: Page<{ id: number; action: string; created_at: string; metadata?: { diagnostic?: string } }>;
     eventsPerPage: number;
     historyPerPage: number;
@@ -186,9 +188,9 @@ export default function Detail({
     };
     useEffect(() => {
         const providerFeedbackPending = mode === 'sendgrid_live' && awaitingSendGridFeedback > 0;
-        if (!['scheduled', 'processing'].includes(campaign.status) && !providerFeedbackPending) return;
+        if (!['scheduled', 'processing'].includes(campaign.status) && !providerFeedbackPending && !(mode === 'sendgrid_live' && campaign.status === 'paused')) return;
         const interval = ['scheduled', 'processing'].includes(campaign.status) ? 5000 : 15000;
-        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'lastSendGridFeedbackAt'] }), interval);
+        const t = setInterval(() => router.reload({ only: ['campaign', 'stats', 'lastSendGridFeedbackAt', 'deliveryIssues', 'campaignHold', 'sendGridWarmup'] }), interval);
         return () => clearInterval(t);
     }, [campaign.status, mode, awaitingSendGridFeedback]);
     useEffect(() => {
@@ -662,6 +664,34 @@ export default function Detail({
                     </p>
                 )}
             </Panel>
+            {mode === 'sendgrid_live' && (
+                <div className="mb-6">
+                    <Panel title="SendGrid delivery issues">
+                        <p className="text-muted-foreground mb-4 text-sm">Blocked, dropped, bounced, delayed and complaint events. Updates automatically while the campaign is active. A delay may later resolve.</p>
+                        {!!deliveryIssues.data.length && <div className="text-muted-foreground hidden gap-2 border-b pb-2 text-xs font-medium sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+                            <span>Issue / recipient</span><span>Reason</span><span>Time</span>
+                        </div>}
+                        <div className="divide-border divide-y">
+                            {deliveryIssues.data.map((issue) => (
+                                <div key={issue.id} className="grid gap-2 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+                                    <div className="min-w-0">
+                                        <p className="font-medium">{readableLabel(issue.type)}{issue.smtp_code ? ` · SMTP ${issue.smtp_code}` : ''}</p>
+                                        <p className="text-muted-foreground break-all">{issue.email ?? 'Recipient unavailable'}</p>
+                                    </div>
+                                    <div>
+                                        <p>{issue.reason}</p>
+                                        {issue.diagnostic && <p className="text-muted-foreground mt-1 break-words">{issue.diagnostic}</p>}
+                                        {!issue.diagnostic && issue.type !== 'spamreport' && <p className="text-muted-foreground mt-1">Original response unavailable here. Check SendGrid Activity for details.</p>}
+                                    </div>
+                                    <time className="text-muted-foreground" dateTime={issue.occurred_at}>{new Date(issue.occurred_at).toLocaleString()}</time>
+                                </div>
+                            ))}
+                            {!deliveryIssues.data.length && <p className="text-muted-foreground py-3 text-sm">No delivery issues reported.</p>}
+                        </div>
+                        {deliveryIssues.total > 10 && <Pages page={deliveryIssues} />}
+                    </Panel>
+                </div>
+            )}
             <div className="grid gap-6 lg:grid-cols-2">
                 {(canUseSimulation || mode !== 'simulation') && <Panel title={campaign.delivery_mode === 'simulation' ? 'Simulated delivery events' : 'Submission and provider events'}>
                     <div className="mb-3 flex justify-end">

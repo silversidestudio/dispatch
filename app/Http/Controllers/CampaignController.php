@@ -25,6 +25,7 @@ use App\Services\EmailContentService;
 use App\Services\EmailStarterTemplates;
 use App\Services\SmtpDeliveryAccess;
 use App\Services\SendGridWarmupGuard;
+use App\Services\SendGridIssueReason;
 use App\Services\UnsubscribeService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -264,6 +265,22 @@ class CampaignController extends Controller
             'processingStartedAt' => $processingStartedAt,
             'recipients' => $campaign->recipients()->orderBy('id')->paginate(25)->withQueryString(),
             'events' => DeliveryEvent::where('organisation_id', $organisation->id)->where('campaign_id', $campaign->id)->latest('id')->paginate($eventsPerPage, ['*'], 'events_page')->withQueryString(),
+            'deliveryIssues' => DeliveryEvent::query()
+                ->where('delivery_events.organisation_id', $organisation->id)->where('delivery_events.campaign_id', $campaign->id)
+                ->where('delivery_events.provider', 'sendgrid')->where('delivery_events.simulated', false)
+                ->where('delivery_events.event_key', 'like', 'sg-event-%')
+                ->whereIn('delivery_events.type', ['blocked', 'dropped', 'bounce', 'deferred', 'spamreport'])
+                ->leftJoin('campaign_recipients', 'campaign_recipients.id', '=', 'delivery_events.campaign_recipient_id')
+                ->where('campaign_recipients.organisation_id', $organisation->id)
+                ->select('delivery_events.*', 'campaign_recipients.email as recipient_email')->latest('delivery_events.id')
+                ->paginate(10, ['*'], 'issues_page')->withQueryString()
+                ->through(fn ($event) => [
+                    'id' => $event->id, 'type' => $event->type, 'email' => $event->recipient_email,
+                    'occurred_at' => $event->occurred_at,
+                    'smtp_code' => $event->metadata['smtp_code'] ?? null,
+                    'diagnostic' => $event->metadata['diagnostic'] ?? null,
+                    'reason' => SendGridIssueReason::label($event->metadata['block_category'] ?? $event->metadata['issue_code'] ?? null, $event->type),
+                ]),
             'history' => AuditLog::where('organisation_id', $organisation->id)->where('metadata->campaign_id', $campaign->id)->orderByDesc('id')->paginate($historyPerPage, ['*'], 'history_page')->withQueryString(),
             'eventsPerPage' => $eventsPerPage,
             'historyPerPage' => $historyPerPage,

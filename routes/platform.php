@@ -8,6 +8,7 @@ Route::middleware(['auth', 'verified'])->prefix('platform')->group(function () {
     Route::get('companies/{organisation}', [C::class, 'show']);
     Route::patch('companies/{organisation}', [C::class, 'update']);
     Route::patch('companies/{organisation}/sendgrid-warmup', [C::class, 'updateSendGridWarmup']);
+    Route::post('companies/{organisation}/sendgrid-blocks/{event}/review', [C::class, 'reviewSharedIpBlock']);
     Route::post('companies/{organisation}/members', [C::class, 'member']);
     Route::post('companies/{organisation}/invitations', [C::class, 'invite'])->middleware('throttle:10,1');
     Route::patch('companies/{organisation}/members/{member}', [C::class, 'role']);

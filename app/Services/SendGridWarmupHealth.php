@@ -14,13 +14,14 @@ class SendGridWarmupHealth
     {
         $settings = config('dispatch.sendgrid_warmup.health');
         $since = now('UTC')->subDays($settings['window_days']);
-        $row = DeliveryEvent::query()
+        $events = DeliveryEvent::query()
             ->where('organisation_id', $organisation->id)
             ->where('provider', 'sendgrid')
             ->where('simulated', false)
             ->where('event_key', 'like', 'sg-event-%')
             ->whereBetween('occurred_at', [$since, now('UTC')])
-            ->whereIn('type', ['processed', 'delivered', 'deferred', 'bounce', 'blocked', 'dropped', 'spamreport'])
+            ->whereIn('type', ['processed', 'delivered', 'deferred', 'bounce', 'blocked', 'dropped', 'spamreport']);
+        $row = (clone $events)
             ->selectRaw('COUNT(DISTINCT campaign_recipient_id) as observed')
             ->selectRaw('COUNT(DISTINCT DATE(occurred_at)) as active_days')
             ->selectRaw("COUNT(DISTINCT CASE WHEN type = 'delivered' THEN campaign_recipient_id END) as delivered")
@@ -34,6 +35,12 @@ class SendGridWarmupHealth
         foreach (['observed', 'active_days', 'delivered', 'bounces', 'complaints', 'deferrals', 'blocked'] as $key) {
             $counts[$key] = (int) ($row->{$key} ?? 0);
         }
+        $counts['provider_ip_blocks'] = 0;
+        if ($organisation->sendgrid_warmup_ip_type === 'shared') {
+            $classified = (clone $events)->where('type', 'blocked')->where('metadata->block_category', 'shared_ip_reputation')->select('id');
+            $counts['provider_ip_blocks'] = (clone $events)->whereIn('id', clone $classified)->distinct()->count('campaign_recipient_id');
+            $counts['blocked'] = (clone $events)->whereIn('type', ['blocked', 'dropped'])->whereNotIn('id', $classified)->distinct()->count('campaign_recipient_id');
+        }
         $rates = [];
         foreach (['bounces', 'complaints', 'deferrals', 'blocked'] as $key) {
             $rates[$key] = $counts['observed'] ? 100 * $counts[$key] / $counts['observed'] : null;
@@ -46,14 +53,17 @@ class SendGridWarmupHealth
                 $reasons[] = ucfirst($metric).' '.round($rates[$metric], 2).'% exceeds '.$settings[$threshold].'%.';
             }
         }
+        $providerIpWarning = $counts['observed'] > 0 && $counts['observed'] >= 20
+            && 100 * $counts['provider_ip_blocks'] / $counts['observed'] > $settings['blocked_percent'];
         $enough = $counts['delivered'] >= $settings['minimum_recipients']
-            && $counts['active_days'] >= $settings['minimum_active_days'];
+            && $counts['active_days'] >= $settings['minimum_active_days'] && ! $providerIpWarning;
 
         return [
             'status' => $reasons ? 'unhealthy' : ($enough ? 'healthy' : 'insufficient'),
             'counts' => $counts,
             'rates' => $rates,
             'reasons' => $reasons,
+            'provider_ip_warning' => $providerIpWarning,
             'window_days' => $settings['window_days'],
         ];
     }

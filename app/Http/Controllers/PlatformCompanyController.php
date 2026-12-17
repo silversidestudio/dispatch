@@ -48,7 +48,7 @@ class PlatformCompanyController extends Controller
     {
         Gate::authorize('platform');
 
-        return Inertia::render('platform-company', ['sendingIdentities' => SendingIdentity::where('organisation_id', $organisation->id)->get(), 'company' => $organisation, 'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($organisation), 'counts' => ['contacts' => Contact::where('organisation_id', $organisation->id)->count(), 'campaigns' => Campaign::where('organisation_id', $organisation->id)->count(), 'simulated_attempts' => DeliveryAttempt::where('organisation_id', $organisation->id)->count()], 'deliveryActivity' => DeliveryEvent::where('organisation_id', $organisation->id)->selectRaw('type, simulated, COUNT(*) as total')->groupBy('type', 'simulated')->get(), 'members' => $organisation->members()->get(['users.id', 'name', 'email', 'status'])->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'status' => $u->status, 'role' => $u->pivot->role]), 'invites' => DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']), 'audit' => AuditLog::where('organisation_id', $organisation->id)->latest('id')->limit(30)->get(), 'userOptions' => User::where('status', 'active')->orderBy('name')->get(['id', 'name', 'email'])]);
+        return Inertia::render('platform-company', ['sendingIdentities' => SendingIdentity::where('organisation_id', $organisation->id)->get(), 'company' => $organisation, 'blockedEvents' => $organisation->sendgrid_warmup_ip_type === 'shared' ? DeliveryEvent::where('organisation_id', $organisation->id)->where('provider', 'sendgrid')->where('simulated', false)->where('type', 'blocked')->where('event_key', 'like', 'sg-event-%')->where('occurred_at', '>=', now('UTC')->subDays(config('dispatch.sendgrid_warmup.health.window_days', 7)))->latest('id')->limit(30)->get()->map(fn ($event) => ['id' => $event->id, 'campaign_id' => $event->campaign_id, 'occurred_at' => $event->occurred_at, 'category' => $event->metadata['block_category'] ?? null]) : [], 'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($organisation), 'counts' => ['contacts' => Contact::where('organisation_id', $organisation->id)->count(), 'campaigns' => Campaign::where('organisation_id', $organisation->id)->count(), 'simulated_attempts' => DeliveryAttempt::where('organisation_id', $organisation->id)->count()], 'deliveryActivity' => DeliveryEvent::where('organisation_id', $organisation->id)->selectRaw('type, simulated, COUNT(*) as total')->groupBy('type', 'simulated')->get(), 'members' => $organisation->members()->get(['users.id', 'name', 'email', 'status'])->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'status' => $u->status, 'role' => $u->pivot->role]), 'invites' => DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']), 'audit' => AuditLog::where('organisation_id', $organisation->id)->latest('id')->limit(30)->get(), 'userOptions' => User::where('status', 'active')->orderBy('name')->get(['id', 'name', 'email'])]);
     }
 
     public function update(Request $r, Organisation $organisation)
@@ -129,6 +129,28 @@ class PlatformCompanyController extends Controller
         });
 
         return back()->with('success', 'SendGrid warm-up settings updated.');
+    }
+
+    public function reviewSharedIpBlock(Request $request, Organisation $organisation, DeliveryEvent $event)
+    {
+        Gate::authorize('platform');
+        $data = $request->validate(['note' => ['required', 'string', 'min:10', 'max:500'], 'confirmed' => ['required', 'accepted']]);
+
+        DB::transaction(function () use ($organisation, $event, $data) {
+            $company = Organisation::whereKey($organisation->id)->lockForUpdate()->firstOrFail();
+            abort_unless($company->sendgrid_warmup_ip_type === 'shared', 422, 'This review applies only to shared IP accounts.');
+            $block = DeliveryEvent::where('organisation_id', $company->id)->where('provider', 'sendgrid')
+                ->where('simulated', false)->where('type', 'blocked')->where('event_key', 'like', 'sg-event-%')
+                ->where('occurred_at', '>=', now('UTC')->subDays(config('dispatch.sendgrid_warmup.health.window_days', 7)))
+                ->whereKey($event->id)->lockForUpdate()->firstOrFail();
+            $metadata = $block->metadata ?? [];
+            abort_if(($metadata['block_category'] ?? null) === 'shared_ip_reputation', 422, 'This block has already been classified.');
+            $metadata['block_category'] = 'shared_ip_reputation';
+            $block->update(['metadata' => $metadata]);
+            AuditLog::record('sendgrid.shared_ip_block_reviewed', $company->id, ['delivery_event_id' => $block->id, 'note' => $data['note']]);
+        });
+
+        return back()->with('success', 'Shared IP block classified. Review the health hold before resuming.');
     }
 
     public function member(Request $r, Organisation $organisation)

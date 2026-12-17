@@ -61,10 +61,26 @@ class WebhookService
         $messageId = substr((string) ($event['sg_message_id'] ?? ''), 0, 255);
 
         $responseCode = preg_match('/^[245][0-9]{2}/', (string) ($event['response'] ?? ''), $m) ? $m[0] : null;
+        $blockCategory = $this->blockCategory($event);
         $smtpStatus = (string) ($event['status'] ?? '');
         $permanent = ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'bounce' && (($responseCode && str_starts_with($responseCode, '5')) || preg_match('/^5\./', $smtpStatus));
 
-        return ['event_id' => substr((string) ($event['sg_event_id'] ?? ''), 0, 255), 'correlation' => substr((string) ($event['dispatch_attempt'] ?? ''), 0, 64), 'type' => ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'blocked' ? 'blocked' : substr((string) ($event['event'] ?? 'unknown'), 0, 40), 'timestamp' => (int) ($event['timestamp'] ?? 0), 'provider_message_id' => $messageId, 'email_hash' => isset($event['email']) ? hash('sha256', strtolower(trim((string) $event['email']))) : null, 'http_response_code' => $responseCode, 'bounce_type' => in_array($event['type'] ?? '', ['bounce', 'blocked']) ? $event['type'] : null, 'permanent_failure' => $permanent, 'url' => $this->safeUrl(isset($event['url']) ? (string) $event['url'] : null)];
+        return ['block_category' => $blockCategory, 'issue_code' => SendGridIssueReason::classify($event, $blockCategory), 'diagnostic' => SendGridIssueReason::diagnostic($event), 'event_id' => substr((string) ($event['sg_event_id'] ?? ''), 0, 255), 'correlation' => substr((string) ($event['dispatch_attempt'] ?? ''), 0, 64), 'type' => ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'blocked' ? 'blocked' : substr((string) ($event['event'] ?? 'unknown'), 0, 40), 'timestamp' => (int) ($event['timestamp'] ?? 0), 'provider_message_id' => $messageId, 'email_hash' => isset($event['email']) ? hash('sha256', strtolower(trim((string) $event['email']))) : null, 'http_response_code' => $responseCode, 'bounce_type' => in_array($event['type'] ?? '', ['bounce', 'blocked']) ? $event['type'] : null, 'permanent_failure' => $permanent, 'url' => $this->safeUrl(isset($event['url']) ? (string) $event['url'] : null)];
+    }
+
+    private function blockCategory(array $event): ?string
+    {
+        if (($event['event'] ?? '') !== 'bounce' || ($event['type'] ?? '') !== 'blocked') {
+            return null;
+        }
+        foreach (['reason', 'response'] as $field) {
+            if (preg_match('/client host \[([0-9a-fA-F:.]+)\] blocked using bl\.spamcop\.net\b/i', (string) ($event[$field] ?? ''), $match)
+                && filter_var($match[1], FILTER_VALIDATE_IP)) {
+                return 'shared_ip_reputation';
+            }
+        }
+
+        return null;
     }
 
     public function ingest(array $e): void
@@ -107,7 +123,7 @@ class WebhookService
                 return;
             }
             $when = $e['timestamp'] > 0 && $e['timestamp'] <= time() + 300 ? Carbon::createFromTimestampUTC($e['timestamp']) : now();
-            $deliveryEvent = DeliveryEvent::create(['organisation_id' => $r->organisation_id, 'campaign_id' => $c->id, 'campaign_recipient_id' => $r->id, 'delivery_attempt_id' => $a->id, 'type' => $type, 'provider' => 'sendgrid', 'simulated' => false, 'event_key' => 'sg-event-'.$key, 'occurred_at' => $when, 'provider_message_id' => $e['provider_message_id'], 'url' => $e['url'], 'metadata' => ['smtp_code' => $e['http_response_code'], 'bounce_type' => $e['bounce_type']]]);
+            $deliveryEvent = DeliveryEvent::create(['organisation_id' => $r->organisation_id, 'campaign_id' => $c->id, 'campaign_recipient_id' => $r->id, 'delivery_attempt_id' => $a->id, 'type' => $type, 'provider' => 'sendgrid', 'simulated' => false, 'event_key' => 'sg-event-'.$key, 'occurred_at' => $when, 'provider_message_id' => $e['provider_message_id'], 'url' => $e['url'], 'metadata' => ['smtp_code' => $e['http_response_code'], 'bounce_type' => $e['bounce_type'], 'block_category' => $e['block_category'] ?? null, 'issue_code' => $e['issue_code'] ?? null, 'diagnostic' => $e['diagnostic'] ?? null]]);
             if ($a->outcome !== 'accepted') {
                 $a->update(['outcome' => 'accepted', 'finished_at' => now(), 'provider_message_id' => $e['provider_message_id'], 'diagnostic_code' => 'confirmed_by_signed_event']);
                 $r->update(['status' => 'accepted', 'provider_message_id' => $e['provider_message_id']]);
