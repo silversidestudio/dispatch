@@ -210,6 +210,31 @@ class CampaignController extends Controller
         $eventsPerPage = (int) ($filters['events_per_page'] ?? 10);
         $historyPerPage = (int) ($filters['history_per_page'] ?? 10);
         $stats = $this->stats($campaign);
+        $warmup = app(SendGridWarmupGuard::class)->summary($organisation);
+        $campaignHold = null;
+        if (($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live'
+            && in_array($campaign->status, ['processing', 'paused'], true)) {
+            $waiting = (int) $stats['not_yet_queued'] + (int) $stats['queued_for_horizon'];
+            if ($warmup['configuration_error']) {
+                $campaignHold = ['reason' => $warmup['configuration_error'], 'next_at' => null];
+            } elseif ($waiting > 0 && $warmup['daily_remaining'] === 0) {
+                $next = now('UTC')->startOfDay()->addDay();
+                if ($campaign->pacing_next_batch_at && $campaign->pacing_next_batch_at->gt($next)) {
+                    $next = $campaign->pacing_next_batch_at;
+                }
+                $campaignHold = ['reason' => 'The workspace has reached its daily SendGrid warm-up allowance.', 'next_at' => $campaign->status === 'processing' ? $next->toIso8601String() : null];
+            } elseif ($campaign->status === 'processing' && $campaign->pacing_next_batch_at?->isFuture()) {
+                $campaignHold = ['reason' => 'Waiting for the next sending batch.', 'next_at' => $campaign->pacing_next_batch_at->toIso8601String()];
+            } elseif ($campaign->status === 'paused') {
+                $campaignHold = ['reason' => 'This campaign is paused.', 'next_at' => null];
+            } elseif ($waiting > 0 && (int) $stats['submitting'] === 0 && (int) $stats['queued_for_horizon'] === 0
+                && ! $campaign->recipients()->where('status', 'pending')->exists()) {
+                $retryAt = $campaign->recipients()->where('status', 'deferred')->min('next_attempt_at');
+                if ($retryAt && Carbon::parse($retryAt)->isFuture()) {
+                    $campaignHold = ['reason' => 'Waiting for a scheduled retry.', 'next_at' => Carbon::parse($retryAt)->toIso8601String()];
+                }
+            }
+        }
         $processingStartedAt = AuditLog::where('organisation_id', $organisation->id)
             ->where('action', 'campaign.processing')
             ->where('metadata->campaign_id', $campaign->id)
@@ -229,7 +254,8 @@ class CampaignController extends Controller
             'campaign' => $campaign,
             'pacingIntervalHours' => (int) ($campaign->snapshot['pacing']['interval_hours'] ?? $organisation->campaign_pacing_interval_hours ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)),
             'simulationPacingIntervalMinutes' => (int) ($campaign->snapshot['pacing']['interval_minutes'] ?? $organisation->simulation_pacing_interval_minutes ?? 0),
-            'sendGridWarmup' => app(SendGridWarmupGuard::class)->summary($organisation),
+            'sendGridWarmup' => $warmup,
+            'campaignHold' => $campaignHold,
             'preflight' => app(CampaignService::class)->preflight($campaign),
             'stats' => $stats,
             'lastSendGridFeedbackAt' => ($campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode) === 'sendgrid_live'

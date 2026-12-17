@@ -20,6 +20,7 @@ export default function Detail({
     campaign,
     pacingIntervalHours,
     sendGridWarmup,
+    campaignHold,
     preflight,
     stats,
     lastSendGridFeedbackAt,
@@ -48,6 +49,7 @@ export default function Detail({
         daily_used: number;
         daily_remaining: number;
     };
+    campaignHold: { reason: string; next_at: string | null } | null;
     preflight: {
         sender: string;
         pilot?: { enabled: boolean; recipient_allowlist_enabled: boolean; daily_limit: number };
@@ -317,6 +319,22 @@ export default function Detail({
                     )}
                 </div>
             )}
+            {campaignHold && (
+                <section role="status" className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+                    <div className="flex items-start gap-3">
+                        <CalendarClock aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-amber-700 dark:text-amber-300" />
+                        <div>
+                            <h2 className="font-semibold">Sending on hold</h2>
+                            <p className="mt-1">{campaignHold.reason}</p>
+                            <p className="mt-1 font-medium">
+                                {campaignHold.next_at
+                                    ? `Next eligible sending window: ${new Date(campaignHold.next_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: undefined })} (your local time). Sending resumes automatically if checks pass.`
+                                    : 'Sending will remain on hold until the issue is resolved and the campaign is resumed.'}
+                            </p>
+                        </div>
+                    </div>
+                </section>
+            )}
             {progressPanelVisible && (
                 <Collapsible open={showProgressDetails} onOpenChange={setProgressExpanded}>
                 <section className={`mb-5 overflow-hidden rounded-xl border ${progressComplete ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-amber-500/30 bg-amber-500/5'}`}>
@@ -329,7 +347,7 @@ export default function Detail({
                         <div className="min-w-0">
                             <h2 className="font-semibold" aria-live="polite">
                                 {campaign.status === 'processing'
-                                    ? mode === 'simulation' ? 'Simulation is processing' : mode === 'sendgrid_sandbox' ? 'Checking with SendGrid sandbox' : `Submitting to ${liveProviderName}`
+                                    ? campaignHold ? 'Campaign waiting to send' : mode === 'simulation' ? 'Simulation is processing' : mode === 'sendgrid_sandbox' ? 'Checking with SendGrid sandbox' : `Submitting to ${liveProviderName}`
                                     : waitingForSendGridFeedback ? 'Waiting for SendGrid delivery results' : mode === 'simulation' ? 'Simulation completed' : mode === 'sendgrid_sandbox' ? 'SendGrid sandbox checks finished' : mode === 'sendgrid_live' ? 'SendGrid delivery results complete' : mode === 'smtp_live' ? 'SMTP submission run finished' : 'Campaign processing completed'}
                             </h2>
                             <p className="text-muted-foreground mt-0.5 text-sm">
