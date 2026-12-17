@@ -217,7 +217,13 @@ class CampaignController extends Controller
             && in_array($campaign->status, ['processing', 'paused'], true)) {
             $waiting = (int) $stats['not_yet_queued'] + (int) $stats['queued_for_horizon'];
             if ($warmup['configuration_error']) {
-                $campaignHold = ['reason' => $warmup['configuration_error'], 'next_at' => null];
+                $campaignHold = [
+                    'reason' => $warmup['health_hold_reason'] ? 'Health review required. '.$warmup['health_hold_reason'] : $warmup['configuration_error'],
+                    'next_at' => null,
+                    'review_at' => $warmup['health_hold_at'] ? $warmup['next_health_review_at'] : null,
+                ];
+            } elseif ($campaign->status === 'paused') {
+                $campaignHold = ['reason' => 'This campaign is paused and must be resumed by a user.', 'next_at' => null];
             } elseif ($waiting > 0 && $warmup['daily_remaining'] === 0) {
                 $next = now('UTC')->startOfDay()->addDay();
                 if ($campaign->pacing_next_batch_at && $campaign->pacing_next_batch_at->gt($next)) {
@@ -226,8 +232,6 @@ class CampaignController extends Controller
                 $campaignHold = ['reason' => 'The workspace has reached its daily SendGrid warm-up allowance.', 'next_at' => $campaign->status === 'processing' ? $next->toIso8601String() : null];
             } elseif ($campaign->status === 'processing' && $campaign->pacing_next_batch_at?->isFuture()) {
                 $campaignHold = ['reason' => 'Waiting for the next sending batch.', 'next_at' => $campaign->pacing_next_batch_at->toIso8601String()];
-            } elseif ($campaign->status === 'paused') {
-                $campaignHold = ['reason' => 'This campaign is paused.', 'next_at' => null];
             } elseif ($waiting > 0 && (int) $stats['submitting'] === 0 && (int) $stats['queued_for_horizon'] === 0
                 && ! $campaign->recipients()->where('status', 'pending')->exists()) {
                 $retryAt = $campaign->recipients()->where('status', 'deferred')->min('next_attempt_at');

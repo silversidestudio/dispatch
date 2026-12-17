@@ -139,6 +139,12 @@ class SendGridWarmupGuard
         $currentStage = isset($stages[(int) $organisation->sendgrid_warmup_stage_index])
             ? (int) $organisation->sendgrid_warmup_stage_index : 0;
         $nextStage = $stages[$currentStage + 1] ?? null;
+        $current = $stages[$currentStage];
+        $stageStarted = $organisation->sendgrid_warmup_stage_started_at;
+        $nextStageAt = $nextStage && $stageStarted && ! $organisation->sendgrid_warmup_paused_at && ! $organisation->sendgrid_health_hold_at
+            ? $stageStarted->copy()->addDays((int) $nextStage['day'] - (int) $current['day']) : null;
+        $now = now('UTC');
+        $nextReview = $now->copy()->startOfMinute()->addMinutes(5 - ($now->minute % 5));
         $dailyLimit = $this->dailyLimit($organisation);
         $configured = $this->configured($organisation);
 
@@ -154,6 +160,9 @@ class SendGridWarmupGuard
             'stage_number' => $currentStage + 1,
             'stage_count' => count($stages),
             'next_stage_day' => $nextStage['day'] ?? null,
+            'next_stage_earliest_at' => $nextStageAt?->utc()->toIso8601String(),
+            'next_health_review_at' => $nextReview->toIso8601String(),
+            'next_daily_reset_at' => $now->copy()->startOfDay()->addDay()->toIso8601String(),
             'stage_started_at' => $organisation->sendgrid_warmup_stage_started_at?->toDateTimeString(),
             'health' => $organisation->sendgrid_health_summary,
             'health_checked_at' => $organisation->sendgrid_health_checked_at?->toDateTimeString(),

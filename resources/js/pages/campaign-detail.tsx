@@ -50,7 +50,7 @@ export default function Detail({
         daily_used: number;
         daily_remaining: number;
     };
-    campaignHold: { reason: string; next_at: string | null } | null;
+    campaignHold: { reason: string; next_at: string | null; review_at?: string | null } | null;
     preflight: {
         sender: string;
         pilot?: { enabled: boolean; recipient_allowlist_enabled: boolean; daily_limit: number };
@@ -331,8 +331,9 @@ export default function Detail({
                             <p className="mt-1 font-medium">
                                 {campaignHold.next_at
                                     ? `Next eligible sending window: ${new Date(campaignHold.next_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: undefined })} (your local time). Sending resumes automatically if checks pass.`
-                                    : 'Sending will remain on hold until the issue is resolved and the campaign is resumed.'}
+                                    : 'No automatic sending time is set. An administrator must resolve the hold and resume the campaign if paused.'}
                             </p>
+                            {campaignHold.review_at && <p className="text-muted-foreground mt-1">Next scheduled health review {new Date(campaignHold.review_at).toLocaleString()} (local time). The hold remains until an administrator clears it.</p>}
                         </div>
                     </div>
                 </section>

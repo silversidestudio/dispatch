@@ -8,7 +8,7 @@ import { Errors, Panel, Workspace } from '@/components/workspace';
 import { readableLabel } from '@/lib/labels';
 import { SharedData } from '@/types';
 import { router, useForm, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 type Member = { id: number; name: string; email: string; role: string; status: string };
 export default function Company({
     company,
@@ -36,6 +36,9 @@ export default function Company({
         stage_number: number;
         stage_count: number;
         next_stage_day: number | null;
+        next_stage_earliest_at: string | null;
+        next_health_review_at: string;
+        next_daily_reset_at: string;
         maximum_batch_size: number | null;
         allowed_batch_sizes: number[];
         daily_limit: number | null;
@@ -63,6 +66,10 @@ export default function Company({
     const base = `/platform/companies/${company.id}`;
     const [reviewEvent, setReviewEvent] = useState('');
     const review = useForm({ note: '', confirmed: false as boolean });
+    useEffect(() => {
+        const timer = setInterval(() => router.reload({ only: ['sendGridWarmup', 'blockedEvents'] }), 30000);
+        return () => clearInterval(timer);
+    }, []);
     const f = useForm({ name: company.name, website: company.website ?? '', postal_address: company.postal_address ?? '' });
     const add = useForm({ user_id: '', role: 'viewer' });
     const invite = useForm({ email: '', role: 'viewer' });
@@ -119,7 +126,15 @@ export default function Company({
                         {' · '}
                         {sendGridWarmup.daily_used.toLocaleString()} of {sendGridWarmup.daily_limit?.toLocaleString() ?? '—'} daily submissions reserved today.
                     </p>
-                    {sendGridWarmup.next_stage_day !== null && <p className="mt-1 text-muted-foreground">Next increase requires the minimum time at this stage and healthy feedback.</p>}
+                    <div className="mt-3 rounded-md border p-3" role="status">
+                        <p className="font-semibold">{sendGridWarmup.configuration_error ? 'Sending on hold' : sendGridWarmup.daily_remaining === 0 ? 'Daily allowance reached' : 'Sending available'}</p>
+                        {sendGridWarmup.configuration_error ? <>
+                            <p className="mt-1">{sendGridWarmup.health_hold_reason ?? sendGridWarmup.configuration_error}</p>
+                            <p className="text-muted-foreground mt-1">{sendGridWarmup.health_hold_at ? 'An administrator must clear this hold after review. No automatic resume time is set.' : 'An administrator must resolve this setting before sending resumes.'}</p>
+                            {sendGridWarmup.health_hold_at && <p className="text-muted-foreground mt-1">Next scheduled health review {new Date(sendGridWarmup.next_health_review_at).toLocaleString()} (local time).</p>}
+                        </> : sendGridWarmup.daily_remaining === 0 ? <p className="text-muted-foreground mt-1">Next daily allowance begins {new Date(sendGridWarmup.next_daily_reset_at).toLocaleString()} (local time), subject to campaign timing and checks.</p>
+                            : <p className="text-muted-foreground mt-1">{sendGridWarmup.daily_remaining.toLocaleString()} submissions available today across campaigns.</p>}
+                    </div>
                     {sendGridWarmup.health && (
                         <div className="mt-3 space-y-1 border-t pt-3">
                             <p className="font-medium">Feedback health · {readableLabel(sendGridWarmup.health.status)}</p>
@@ -132,7 +147,22 @@ export default function Company({
                     )}
                     {sendGridWarmup.health_hold_at && <p className="mt-2 font-medium text-amber-700 dark:text-amber-400">Health hold · {sendGridWarmup.health_hold_reason}</p>}
                     {sendGridWarmup.configuration_error && <p className="mt-2 text-amber-700 dark:text-amber-400">{sendGridWarmup.configuration_error}</p>}
-                    <p className="mt-3 text-muted-foreground">Current progression: {sendGridWarmup.stages.map((stage) => `${stage.daily_limit.toLocaleString()}/day from day ${stage.day + 1}`).join(' · ')}. This is Dispatch’s conservative policy, not a SendGrid-published schedule.</p>
+                    <div className="mt-4">
+                        <p className="font-medium">Warm-up progression</p>
+                        <p className="text-muted-foreground mt-1 text-xs">Each increase requires the minimum time at the current stage and healthy feedback. Times are shown in your local time.</p>
+                        <table className="mt-3 w-full text-left text-sm">
+                            <thead className="text-muted-foreground border-b text-xs"><tr><th className="py-2 pr-2">Stage</th><th className="pr-2">Daily limit</th><th>Progress</th></tr></thead>
+                            <tbody className="divide-y">
+                                {sendGridWarmup.stages.map((stage, index) => (
+                                    <tr key={stage.day} className={index + 1 === sendGridWarmup.stage_number ? 'bg-primary/5' : ''}>
+                                        <td className="py-2 pr-2">{index + 1} · Day {stage.day + 1}</td>
+                                        <td className="pr-2 tabular-nums">{stage.daily_limit.toLocaleString()}</td>
+                                        <td className="py-2">{index + 1 < sendGridWarmup.stage_number ? 'Complete' : index + 1 === sendGridWarmup.stage_number ? 'Current stage' : index + 1 === sendGridWarmup.stage_number + 1 && sendGridWarmup.next_stage_earliest_at ? `Earliest ${new Date(sendGridWarmup.next_stage_earliest_at).toLocaleString()}` : 'Awaiting prior stage'}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
                 {sendGridWarmup.ip_type === 'shared' && blockedEvents.length > 0 && (
                     <div className="mb-4 space-y-3 rounded-lg border p-4 text-sm">
