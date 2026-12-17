@@ -1,10 +1,12 @@
 import { DeliveryStatus } from '@/components/delivery-status';
+import { StatCards } from '@/components/stat-cards';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Errors, Panel, Workspace } from '@/components/workspace';
 import { readableLabel } from '@/lib/labels';
 import { Link, router, useForm } from '@inertiajs/react';
+import { Building2, CircleCheck, FlaskConical, Megaphone, UsersRound } from 'lucide-react';
 type Props = {
     organisationPage: {
         data: { id: number; name: string; status: string; members_count: number }[];
@@ -14,7 +16,7 @@ type Props = {
         last_page: number;
     };
     users: { id: number; name: string; email: string; is_platform_admin: boolean }[];
-    stats: { organisations: number; users: number; active: number };
+    stats: { organisations: number; users: number; active: number; contacts: number; campaigns: number; simulated_attempts: number };
     logs: { id: number; action: string; organisation_id: number | null; created_at: string }[];
     filters: { search: string; status?: string };
     runtime: Record<string, string>;
@@ -34,14 +36,14 @@ export default function Platform({ organisationPage: organisations, users, stats
                 </Button>
             }
         >
-            <div className="grid gap-4 sm:grid-cols-3">
-                {Object.entries(stats).map(([k, v]) => (
-                    <div key={k} className="bg-card rounded-xl border p-5">
-                        <p className="text-muted-foreground text-sm capitalize">{k}</p>
-                        <p className="mt-3 text-3xl font-semibold">{v}</p>
-                    </div>
-                ))}
-            </div>
+            <StatCards items={[
+                { label: 'Organisations', value: stats.organisations, icon: Building2 },
+                { label: 'Active organisations', value: stats.active, icon: CircleCheck },
+                { label: 'Users', value: stats.users, icon: UsersRound },
+                { label: 'Contacts', value: stats.contacts, icon: UsersRound },
+                { label: 'Campaigns', value: stats.campaigns, icon: Megaphone },
+                { label: 'Simulated attempts', value: stats.simulated_attempts, icon: FlaskConical },
+            ]} />
             <Panel title="Create company" description="Choose an existing account as owner or send an invitation to a new owner.">
                 <form
                     className="flex flex-wrap items-end gap-3"
@@ -190,8 +192,8 @@ export default function Platform({ organisationPage: organisations, users, stats
                     <dl className="space-y-4 text-sm">
                         {Object.entries(runtime).map(([k, v]) => (
                             <div key={k} className="flex justify-between gap-4">
-                                <dt className="text-muted-foreground capitalize">{k}</dt>
-                                <dd>{v}</dd>
+                                <dt className="text-muted-foreground">{readableLabel(k)}</dt>
+                                <dd className="text-right font-medium">{v}</dd>
                             </div>
                         ))}
                     </dl>

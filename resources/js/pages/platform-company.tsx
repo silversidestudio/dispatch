@@ -1,5 +1,6 @@
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { DeliveryStatus } from '@/components/delivery-status';
+import { StatCards } from '@/components/stat-cards';
 import { ProviderIdentity, VerifyIdentity } from '@/components/provider-controls';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,6 +9,7 @@ import { Errors, Panel, Workspace } from '@/components/workspace';
 import { readableLabel } from '@/lib/labels';
 import { SharedData } from '@/types';
 import { router, useForm, usePage } from '@inertiajs/react';
+import { Activity, FlaskConical, Megaphone, UsersRound } from 'lucide-react';
 import { useEffect, useState } from 'react';
 type Member = { id: number; name: string; email: string; role: string; status: string };
 export default function Company({
@@ -56,7 +58,7 @@ export default function Company({
         health: { status: string; counts: Record<string, number>; rates: Record<string, number | null>; reasons: string[]; window_days: number; provider_ip_warning?: boolean } | null;
     };
     counts: Record<string, number>;
-    deliveryActivity: { type: string; total: number; simulated: boolean }[];
+    deliveryActivity: { type: string; provider: string | null; total: number; simulated: boolean }[];
     company: { id: number; name: string; website: string | null; postal_address: string | null };
     members: Member[];
     invites: { id: number; email: string; role: string; expires_at: string }[];
@@ -88,18 +90,31 @@ export default function Company({
     return (
         <Workspace title={company.name} subtitle="Company status, membership and delivery setup.">
             <Errors errors={errors as Record<string, string>} />
-            <Panel title="Company activity · aggregate only">
-                <div className="flex flex-wrap gap-5 text-sm">
-                    {Object.entries(counts).map(([k, v]) => (
-                        <p key={k}>
-                            {k}: {v}
-                        </p>
-                    ))}
-                    {deliveryActivity.map((d) => (
-                        <p key={d.type + String(d.simulated)}>
-                            {d.simulated ? 'Simulated' : 'SendGrid'} {readableLabel(d.type)}: {d.total}
-                        </p>
-                    ))}
+            <Panel title="Company activity" description="Company totals across all time. Campaign content and recipient details are not shown here.">
+                <StatCards items={[
+                    { label: 'Contacts', value: counts.contacts ?? 0, icon: UsersRound },
+                    { label: 'Campaigns', value: counts.campaigns ?? 0, icon: Megaphone },
+                    { label: 'Simulated attempts', value: counts.simulated_attempts ?? 0, icon: FlaskConical, description: 'Local test attempts' },
+                ]} />
+                <div className="mt-6">
+                    <div className="mb-3 flex items-center gap-2"><Activity aria-hidden="true" className="text-primary size-4" /><h3 className="font-medium">Delivery event totals</h3></div>
+                    <p className="text-muted-foreground mb-3 text-xs">Events can include multiple updates for the same message. These totals are not unique recipients.</p>
+                    <div className="grid gap-4 lg:grid-cols-2">
+                        {[false, true].map((simulated) => {
+                            const rows = deliveryActivity.filter((event) => event.simulated === simulated);
+                            return <div key={String(simulated)} className="min-w-0 overflow-hidden rounded-xl border">
+                                <h4 className="bg-muted/40 border-b px-4 py-3 text-sm font-semibold">{simulated ? 'Simulated events' : 'Live provider events'}</h4>
+                                {rows.length ? <table className="w-full text-left text-sm">
+                                    <thead className="text-muted-foreground text-xs"><tr><th className="px-4 py-2">Event</th><th className="px-2 py-2">Provider</th><th className="px-4 py-2 text-right">Total</th></tr></thead>
+                                    <tbody className="divide-y">{rows.map((event) => <tr key={`${event.provider}-${event.type}`}>
+                                        <td className="px-4 py-2.5">{readableLabel(event.type)}</td>
+                                        <td className="text-muted-foreground px-2 py-2.5">{event.provider === 'sendgrid' ? 'SendGrid' : event.provider === 'smtp' ? 'SMTP' : event.provider ? readableLabel(event.provider) : '—'}</td>
+                                        <td className="px-4 py-2.5 text-right font-medium tabular-nums">{Number(event.total).toLocaleString()}</td>
+                                    </tr>)}</tbody>
+                                </table> : <p className="text-muted-foreground px-4 py-4 text-sm">No events recorded.</p>}
+                            </div>;
+                        })}
+                    </div>
                 </div>
             </Panel>
             <Panel
@@ -139,7 +154,12 @@ export default function Company({
                         <div className="mt-3 space-y-1 border-t pt-3">
                             <p className="font-medium">Feedback health · {readableLabel(sendGridWarmup.health.status)}</p>
                             <p className="text-muted-foreground">Last {sendGridWarmup.health.window_days} days · {sendGridWarmup.health.counts.delivered.toLocaleString()} delivered · {sendGridWarmup.health.counts.observed.toLocaleString()} recipients with feedback · {sendGridWarmup.health.counts.active_days} active days</p>
-                            <p className="text-muted-foreground">{Object.entries(sendGridWarmup.health.rates).map(([label, rate]) => `${readableLabel(label)} ${rate === null ? 'N/A' : rate.toFixed(2) + '%'}`).join(' · ')}</p>
+                            <dl className="grid grid-cols-2 gap-2 py-2 sm:grid-cols-4">
+                                {Object.entries(sendGridWarmup.health.rates).map(([label, rate]) => <div key={label} className="rounded-lg border p-2.5">
+                                    <dt className="text-muted-foreground text-xs">{readableLabel(label)}</dt>
+                                    <dd className="mt-1 font-semibold tabular-nums">{rate === null ? 'N/A' : rate.toFixed(2) + '%'}</dd>
+                                </div>)}
+                            </dl>
                             {Boolean(sendGridWarmup.health.counts.provider_ip_blocks) && <p className="text-muted-foreground">Shared IP reputation blocks · {sendGridWarmup.health.counts.provider_ip_blocks}</p>}
                             {sendGridWarmup.health.provider_ip_warning && <p className="text-amber-700 dark:text-amber-300">Shared IP blocks are elevated. Sending can continue at the current stage while growth waits for feedback to improve.</p>}
                             <p className="text-xs text-muted-foreground">Checked {sendGridWarmup.health_checked_at ?? 'not yet'}. Rates use recipients with feedback.</p>

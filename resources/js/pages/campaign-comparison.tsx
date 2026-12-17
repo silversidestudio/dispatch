@@ -60,7 +60,7 @@ export default function Comparison({
                                         {canUseSimulation && <p className="text-muted-foreground text-xs">{modeLabel(c.analytics.mode)}</p>}
                                     </td>
                                     <td>{c.scheduled_at ? new Date(c.scheduled_at).toLocaleDateString() : '—'}</td>
-                                    <td>{c.analytics.counts.original_audience}</td>
+                                    <td className="tabular-nums">{c.analytics.counts.original_audience?.toLocaleString() ?? '—'}</td>
                                     {['delivery', 'bounce', 'unique_open', 'unique_click', 'unsubscribe'].map((k) => (
                                         <td key={k}>{c.analytics.rates[k] === null ? 'N/A' : c.analytics.rates[k] + '%'}</td>
                                     ))}

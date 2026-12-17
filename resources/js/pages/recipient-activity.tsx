@@ -68,10 +68,11 @@ export default function Recipient({
                             <p className="mt-2 font-medium">{readableLabel(e.type)}</p>
                             <p className="text-muted-foreground mt-1 text-xs break-all">{e.provider_message_id}</p>
                             {e.metadata && (
-                                <dl className="mt-2 text-xs">
+                                <dl className="mt-3 grid gap-2 rounded-lg bg-muted/40 p-3 text-xs sm:grid-cols-2">
                                     {Object.entries(e.metadata).map(([k, v]) => (
                                         <div key={k}>
-                                            {k}: {String(v ?? '—')}
+                                            <dt className="text-muted-foreground">{readableLabel(k)}</dt>
+                                            <dd className="break-words font-medium">{String(v ?? '—')}</dd>
                                         </div>
                                     ))}
                                 </dl>

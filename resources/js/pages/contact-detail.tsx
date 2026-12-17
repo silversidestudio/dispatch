@@ -82,13 +82,14 @@ export default function Detail({
                         </div>
                     )}
                 </form>
-                <div className="mt-5 space-y-2 text-sm">
+                <dl className="mt-5 grid gap-3 text-sm sm:grid-cols-2">
                     {Object.entries(f.data.attributes).map(([k, v]) => (
-                        <p key={k}>
-                            {k}: {v}
-                        </p>
+                        <div key={k} className="rounded-lg border p-3">
+                            <dt className="text-muted-foreground">{readableLabel(k)}</dt>
+                            <dd className="mt-1 break-words font-medium">{v}</dd>
+                        </div>
                     ))}
-                </div>
+                </dl>
                 {canManage && (
                     <div className="mt-4 flex flex-wrap items-end gap-3">
                         <Field label="Attribute key" value={a.data.key} change={(v) => a.setData('key', v)} />

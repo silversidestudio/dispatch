@@ -136,7 +136,7 @@ export default function CampaignAnalytics({
                 <div className="grid gap-4 sm:grid-cols-3">
                     {Object.entries(analytics.rates).map(([k, v]) => (
                         <div key={k} className="rounded-lg border p-4">
-                            <p className="text-muted-foreground text-sm capitalize">{k.replaceAll('_', ' ')} rate</p>
+                            <p className="text-muted-foreground text-sm">{readableLabel(k)} rate</p>
                             <p className="mt-3 text-2xl font-semibold">{v === null ? 'N/A' : `${v}%`}</p>
                         </div>
                     ))}
@@ -150,8 +150,8 @@ export default function CampaignAnalytics({
                     {['processed', 'delivered', 'deferred', 'bounced', 'blocked', 'dropped', 'complaints', 'unsubscribes'].map((k) => (
                         <div className="mb-3" key={k}>
                             <div className="mb-1 flex justify-between text-sm">
-                                <span className="capitalize">{k}</span>
-                                <span>{analytics.counts[k]}</span>
+                                <span>{readableLabel(k)}</span>
+                                <span className="tabular-nums">{analytics.counts[k]?.toLocaleString() ?? '—'}</span>
                             </div>
                             <progress
                                 className="accent-primary h-2 w-full"

@@ -1,5 +1,10 @@
 export function readableLabel(value: string) {
-    const words = value.replace(/[_.]+/g, ' ').trim();
+    const words = value.replace(/[_.]+/g, ' ').trim()
+        .replace(/\bsendgrid\b/gi, 'SendGrid')
+        .replace(/\bsmtp\b/gi, 'SMTP')
+        .replace(/\bhttp\b/gi, 'HTTP')
+        .replace(/\bcsv\b/gi, 'CSV')
+        .replace(/\b(id|ip|url|api)\b/gi, (word) => word.toUpperCase());
     return words ? words[0].toUpperCase() + words.slice(1) : '—';
 }
 
