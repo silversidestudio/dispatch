@@ -7,6 +7,7 @@ use App\Services\CampaignQueueSummaryService;
 use App\Services\InAppNotificationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Mail;
 
 it('queues a current health hold alert for a verified platform administrator', function () {
     Queue::fake();
@@ -107,5 +108,11 @@ it('only notifies health recipients when the administrator opts in to a cleared 
     $organisation->refresh()->forceFill(['sendgrid_health_hold_at' => now(), 'sendgrid_health_hold_reason' => 'Review required.'])->save();
     $this->patch("/platform/companies/{$organisation->id}/sendgrid-warmup", [...$settings, 'notify_hold_cleared' => true])->assertRedirect()->assertSessionHasNoErrors();
     expect(DB::table('campaign_notification_outbox')->where('campaign_id', $campaign->id)->where('event', 'like', 'cleared:%')->count())->toBe(2);
+    $outbox = DB::table('campaign_notification_outbox')->where('campaign_id', $campaign->id)->where('event', 'like', 'cleared:%')->first();
+    expect($outbox->review_note)->toBe('Reviewed provider feedback.');
+    config(['mail.default' => 'array']);
+    Mail::shouldReceive('send')->once()->withArgs(fn ($view, $data) => str_contains(implode("\n", $data['paragraphs']), 'Administrator review note:')
+        && str_contains(implode("\n", $data['paragraphs']), 'Reviewed provider feedback.'));
+    (new SendCampaignStatusEmail($outbox->id))->handle();
     expect($campaign->fresh()->status)->toBe('paused');
 });

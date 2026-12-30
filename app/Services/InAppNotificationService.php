@@ -101,21 +101,21 @@ final class InAppNotificationService
         $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true, userIds: $userIds);
     }
 
-    public function healthHoldCleared(Organisation $organisation, int $holdTimestamp): void
+    public function healthHoldCleared(Organisation $organisation, int $holdTimestamp, string $reviewNote): void
     {
         $previousRecipients = DB::table('campaign_notification_outbox')->where('organisation_id', $organisation->id)
             ->where('event', 'held:'.$holdTimestamp);
         Campaign::where('organisation_id', $organisation->id)->where('delivery_mode', 'sendgrid_live')
             ->where(fn ($q) => $q->whereIn('status', ['scheduled', 'processing', 'paused'])
                 ->orWhereIn('id', (clone $previousRecipients)->select('campaign_id')))->orderBy('id')
-            ->chunkById(100, function ($campaigns) use ($organisation, $holdTimestamp, $previousRecipients) {
+            ->chunkById(100, function ($campaigns) use ($organisation, $holdTimestamp, $previousRecipients, $reviewNote) {
                 foreach ($campaigns as $campaign) {
                     $event = 'cleared:'.$holdTimestamp;
                     $ids = array_values(array_unique(array_merge($this->alertMemberIds($campaign, $organisation),
                         (clone $previousRecipients)->where('campaign_id', $campaign->id)->pluck('user_id')->all())));
                     $this->notifyOrganisationUsers($organisation->id, $ids, "campaign.{$event}:{$campaign->id}", 'campaign',
                         'SendGrid health hold cleared', 'The health hold was cleared. A paused campaign may still need to be resumed.', $campaign->id);
-                    $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true, userIds: $ids);
+                    $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true, userIds: $ids, reviewNote: $reviewNote);
                 }
             });
     }
@@ -223,7 +223,7 @@ final class InAppNotificationService
         }
     }
 
-    private function queueCampaignEmails(Campaign $campaign, string $event, bool $includePlatformAdmins = false, ?array $userIds = null): void
+    private function queueCampaignEmails(Campaign $campaign, string $event, bool $includePlatformAdmins = false, ?array $userIds = null, ?string $reviewNote = null): void
     {
         if (! Schema::hasTable('campaign_notification_outbox')) {
             return;
@@ -246,6 +246,7 @@ final class InAppNotificationService
                 'organisation_id' => $campaign->organisation_id,
                 'user_id' => $member->id,
                 'event' => $event,
+                'review_note' => $reviewNote,
                 'status' => 'queued',
                 'attempts' => 0,
                 'created_at' => now(),

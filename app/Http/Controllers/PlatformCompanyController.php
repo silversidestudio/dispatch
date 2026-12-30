@@ -123,7 +123,7 @@ class PlatformCompanyController extends Controller
                 }
                 $holdTimestamp = $locked->sendgrid_health_hold_at->timestamp;
                 if ($data['notify_hold_cleared'] ?? false) {
-                    DB::afterCommit(fn () => app(\App\Services\InAppNotificationService::class)->healthHoldCleared($locked, $holdTimestamp));
+                    DB::afterCommit(fn () => app(\App\Services\InAppNotificationService::class)->healthHoldCleared($locked, $holdTimestamp, trim($data['health_review_note'])));
                 }
                 $locked->forceFill([
                     'sendgrid_health_hold_at' => null,

@@ -80,6 +80,9 @@ class SendCampaignStatusEmail implements ShouldQueue
             $body = $platformOnly
                 ? "The SendGrid health hold for {$organisation->name} was cleared. Paused campaigns may still need to be resumed.\n\nReview the company settings: ".url("/platform/companies/{$organisation->id}")
                 : "The SendGrid health hold for \"{$campaign->name}\" was cleared. A paused campaign may still need to be resumed.\n\nView campaign: ".url("/organisations/{$campaign->organisation_id}/campaigns/{$campaign->id}");
+            if (! empty($outbox->review_note)) {
+                $body = "Administrator review note:\n".trim($outbox->review_note)."\n\n".$body;
+            }
         } elseif ($resumed) {
             $body = $platformOnly
                 ? "A campaign for {$organisation->name} was resumed. Sending remains subject to health checks.\n\nReview the company settings: ".url("/platform/companies/{$organisation->id}")
