@@ -56,13 +56,15 @@ class SendCampaignQueueSummary implements ShouldQueue
         foreach (['processed', 'delivered', 'deferred', 'bounce', 'blocked', 'dropped', 'spamreport', 'unsubscribe'] as $type) {
             $lines[] = ucfirst($type).': '.($metrics['events'][$type] ?? 0);
         }
-        $lines[] = 'Feedback is a snapshot after the 24-hour wait; later events may still arrive. Delivered means accepted by the receiving server.';
+        $lines[] = $run->report_mode === 'legacy'
+            ? 'Feedback is a snapshot after the 24-hour wait; later events may still arrive. Delivered means accepted by the receiving server.'
+            : 'This group has finished submission. Provider feedback may arrive later. Delivered means accepted by the receiving server.';
         if (($campaign->snapshot['delivery_mode'] ?? '') === 'simulation') {
             array_unshift($lines, 'Simulation only. No external messages were sent.');
         }
         $lines[] = 'View campaign: '.url("/organisations/{$organisation->id}/campaigns/{$campaign->id}");
         try {
-            app(CampaignAlertMailer::class)->send($organisation, $delivery->email, config('app.name').': queue run summary', implode("\n", $lines));
+            app(CampaignAlertMailer::class)->send($organisation, $delivery->email, config('app.name').($run->report_mode === 'legacy' ? ': queue run summary' : ': sending group finished'), implode("\n", $lines));
         } catch (\Throwable $exception) {
             $attempt = $delivery->attempts + 1;
             $this->update(['status' => $attempt >= 5 ? 'failed' : 'pending', 'last_error' => class_basename($exception),

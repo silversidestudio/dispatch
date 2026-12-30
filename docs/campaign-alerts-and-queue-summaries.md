@@ -8,13 +8,13 @@ The notification bell records mail handoffs for the associated account and refre
 
 Clearing a health hold offers an unchecked-by-default option to notify the health-alert recipients. Clearing the hold does not resume a paused campaign. Resuming a campaign separately sends a resume notification when no health hold remains.
 
-## Queue summaries
+## Sending notifications
 
-Enable **Queue summary emails** on a campaign draft and enter up to ten addresses. The setting is off by default for new and duplicated campaigns. A run is one released sending group, which can contain several internal batches when automatic growth is enabled.
+On a campaign draft, independently enable a notification when each sending group finishes submission, a daily summary, or both. Both are off by default for new and duplicated campaigns. Enter up to ten email addresses. A group may contain several internal batches.
 
-The scheduler waits 24 hours after it observes that the group's submission work has finished, then captures the recorded results and queues one email per address. The email reports unique recipients for each provider event type. A recipient may appear in more than one event type. Later feedback can still arrive, and generic SMTP may have no delivery feedback configured. Simulation summaries contain simulated results only.
+Group alerts are queued when the scheduler observes that submission work has finished. Provider feedback can arrive later. Daily summaries combine opted-in groups completed on the same UTC date for each workspace and address. They are prepared at 09:00 UTC the following day using feedback recorded at that time. Events can appear in more than one category. Delivered means accepted by the receiving server. Simulation activity never represents external delivery.
 
-The campaign page shows summary status. Mail failures retry up to five times. A worker interrupted during mail handoff is marked uncertain for investigation to avoid an automatic duplicate. The scheduler must run each minute and Horizon must process the jobs. Review failed or uncertain deliveries before retrying manually.
+Existing delayed summaries retain their original 24-hour behaviour. Existing campaign email settings are carried forward as daily summaries. Mail failures retry up to five times. An interrupted mail handoff is marked uncertain for investigation to avoid automatic duplicates. The scheduler must run each minute and Horizon must process the jobs.
 
 ## Deployment
 

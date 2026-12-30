@@ -136,9 +136,14 @@ class CampaignController extends Controller
             $this->scope($organisation, $campaign, 'manageCampaigns');
             abort_if($campaign->archived_at, 422, 'Restore this campaign before editing it.');
         }$d = $r->validate(['delivery_mode' => 'sometimes|in:simulation,sendgrid_sandbox,sendgrid_live,smtp_live', 'open_tracking' => 'sometimes|boolean', 'click_tracking' => 'sometimes|boolean', 'single_wave_only' => 'sometimes|boolean', 'pacing_auto_growth' => 'sometimes|boolean', 'pacing_batch_size' => ['nullable', Rule::in(Campaign::PACING_BATCH_SIZES)], 'name' => 'required|string|max:120', 'subject' => 'required|string|max:255', 'preview_text' => 'nullable|string|max:255', 'sending_identity_id' => ['required', 'integer', Rule::exists('sending_identities', 'id')->where('organisation_id', $organisation->id)->whereNull('archived_at')], 'reply_to' => 'nullable|email:rfc|max:254', 'audience_type' => 'required|in:list,segment', 'audience_id' => 'required|integer', 'html' => 'required|string|max:200000', 'text_body' => 'required|string|max:100000']);
-        $summary = $r->validate(['queue_summary_emails' => ['sometimes', 'array', 'max:10'],
+        $summary = $r->validate(['queue_completion_notifications' => ['sometimes', 'boolean'], 'queue_daily_summary' => ['sometimes', 'boolean'], 'queue_summary_emails' => ['sometimes', 'array', 'max:10'],
             'queue_summary_emails.*' => ['required', 'email:rfc', 'max:254', 'distinct:ignore_case']]);
         $d['queue_summary_emails'] = array_values(array_unique(array_map(fn ($email) => strtolower(trim($email)), $summary['queue_summary_emails'] ?? [])));
+        $d['queue_completion_notifications'] = (bool) ($summary['queue_completion_notifications'] ?? false);
+        $d['queue_daily_summary'] = (bool) ($summary['queue_daily_summary'] ?? false);
+        if (($d['queue_completion_notifications'] || $d['queue_daily_summary']) && ! $d['queue_summary_emails']) {
+            throw ValidationException::withMessages(['queue_summary_emails' => 'Enter at least one alert email address.']);
+        }
         $d['pacing_auto_growth'] = (bool) ($d['pacing_auto_growth'] ?? false);
         if ($d['pacing_auto_growth']) {
             if (($d['delivery_mode'] ?? 'sendgrid_live') !== 'sendgrid_live' || ($d['single_wave_only'] ?? false)) {
@@ -271,7 +276,7 @@ class CampaignController extends Controller
                 ->orderByDesc('o.id')->paginate(10, ['*'], 'alerts_page')->withQueryString(),
             'queueSummaries' => DB::table('campaign_queue_summaries as s')
                 ->where('s.organisation_id', $organisation->id)->where('s.campaign_id', $campaign->id)
-                ->select(['s.id', 's.first_batch', 's.last_batch', 's.status', 's.finished_at', 's.report_at'])
+                ->select(['s.id', 's.first_batch', 's.last_batch', 's.status', 's.finished_at', 's.report_at', 's.report_mode', 's.notify_on_finish', 's.daily_summary'])
                 ->selectSub(DB::table('campaign_queue_summary_deliveries as d')->whereColumn('d.campaign_queue_summary_id', 's.id')->where('d.status', 'sent')->selectRaw('COUNT(*)'), 'sent_count')
                 ->selectSub(DB::table('campaign_queue_summary_deliveries as d')->whereColumn('d.campaign_queue_summary_id', 's.id')->whereIn('d.status', ['failed', 'uncertain'])->selectRaw('COUNT(*)'), 'attention_count')
                 ->orderByDesc('s.id')->paginate(10, ['*'], 'summaries_page')->withQueryString(),
@@ -469,7 +474,7 @@ class CampaignController extends Controller
             if (! $source->campaign_series_id) {
                 $source->update(['campaign_series_id' => $seriesId]);
             }
-            $copy = $source->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at', 'queue_summary_emails']);
+            $copy = $source->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at', 'queue_summary_emails', 'queue_completion_notifications', 'queue_daily_summary']);
             $copy->fill(['campaign_series_id' => $seriesId, 'status' => 'draft', 'name' => mb_substr($source->name.' (copy)', 0, 120), 'audience_count' => 0, 'excluded_count' => 0, 'created_by' => auth()->id(), 'pacing_current_batch' => 1, 'pacing_next_batch_at' => null, 'recipient_snapshot_status' => 'complete', 'recipient_snapshot_cursor' => null, 'recipient_snapshot_max_contact_id' => null, 'recipient_snapshot_started_at' => null, 'recipient_snapshot_finished_at' => null, 'recipient_snapshot_processed' => 0, 'recipient_snapshot_eligible' => 0, 'recipient_snapshot_error' => null, 'pacing_assignment_status' => 'complete', 'pacing_assignment_cursor' => 0, 'pacing_assignment_processed' => 0]);
             $copy->save();
             AuditLog::record('campaign.duplicated', $organisation->id, ['campaign_id' => $copy->id, 'source_campaign_id' => $source->id]);
@@ -503,7 +508,7 @@ class CampaignController extends Controller
                 $source->update(['campaign_series_id' => $seriesId]);
             }
 
-            $copy = $source->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at', 'queue_summary_emails']);
+            $copy = $source->replicate(['snapshot', 'scheduled_at', 'completed_at', 'live_authorised_at', 'queue_summary_emails', 'queue_completion_notifications', 'queue_daily_summary']);
             $copy->fill(['campaign_series_id' => $seriesId, 'status' => 'draft', 'name' => mb_substr($source->name.' (next group)', 0, 120), 'audience_count' => 0, 'excluded_count' => 0, 'created_by' => auth()->id(), 'pacing_current_batch' => 1, 'pacing_next_batch_at' => null, 'recipient_snapshot_status' => 'complete', 'recipient_snapshot_cursor' => null, 'recipient_snapshot_max_contact_id' => null, 'recipient_snapshot_started_at' => null, 'recipient_snapshot_finished_at' => null, 'recipient_snapshot_processed' => 0, 'recipient_snapshot_eligible' => 0, 'recipient_snapshot_error' => null, 'pacing_assignment_status' => 'complete', 'pacing_assignment_cursor' => 0, 'pacing_assignment_processed' => 0]);
             $copy->save();
             AuditLog::record('campaign.next_group_prepared', $organisation->id, ['campaign_id' => $copy->id, 'source_campaign_id' => $source->id]);

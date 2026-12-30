@@ -29,6 +29,13 @@ class NotificationController extends Controller
             ->whereKey((int) ($data['organisation_id'] ?? 0))
             ->firstOrFail();
 
+        if (($data['type'] ?? null) === 'organisation') {
+            $item->markAsRead();
+            $request->session()->put('organisation_id', $organisation->id);
+
+            return redirect("/organisations/{$organisation->id}");
+        }
+
         $target = match ($data['type'] ?? null) {
             'campaign' => Campaign::query()
                 ->where('organisation_id', $organisation->id)

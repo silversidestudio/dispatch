@@ -73,7 +73,7 @@ export default function Detail({
     deliveryIssues: Page<{ id: number; type: string; email: string | null; occurred_at: string; smtp_code: string | null; reason: string; diagnostic: string | null }>;
     history: Page<{ id: number; action: string; created_at: string; metadata?: { diagnostic?: string } }>;
     notificationHistory: Page<{ id: number; event: string; status: string; sent_at: string | null; created_at: string; member_name: string | null }>;
-    queueSummaries: Page<{ id: number; first_batch: number; last_batch: number; status: string; finished_at: string | null; report_at: string | null; sent_count: number; attention_count: number }>;
+    queueSummaries: Page<{ id: number; first_batch: number; last_batch: number; status: string; finished_at: string | null; report_at: string | null; report_mode: string; notify_on_finish: boolean; daily_summary: boolean; sent_count: number; attention_count: number }>;
     eventsPerPage: number;
     historyPerPage: number;
     canManage: boolean;
@@ -729,10 +729,10 @@ export default function Detail({
                     </div>)}
                     <Pages page={notificationHistory} />
                 </Panel>}
-                {queueSummaries.total > 0 && <Panel title="Queue summary emails" description="Summaries are prepared 24 hours after each group finishes submitting. Later feedback may arrive afterward.">
+                {queueSummaries.total > 0 && <Panel title="Queue summary emails" description="Group alerts follow submission. Daily summaries combine workspace activity the next day; later feedback may arrive afterward.">
                     {queueSummaries.data.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-3 text-sm">
                         <span>Queue groups {item.first_batch}–{item.last_batch}</span>
-                        <span className="text-muted-foreground">{readableLabel(item.status)} · {item.sent_count} sent{item.attention_count > 0 ? ` · ${item.attention_count} need attention` : ''}{item.report_at && item.status === 'waiting' ? ` · Due ${new Date(item.report_at).toLocaleString()}` : ''}</span>
+                        <span className="text-muted-foreground">{item.report_mode === 'legacy' ? 'Legacy summary' : item.notify_on_finish ? 'Group alert' : 'No group alert'} · {readableLabel(item.status)} · {item.sent_count} emails sent{item.daily_summary ? ' · Daily summary enabled' : ''}{item.attention_count > 0 ? ` · ${item.attention_count} need attention` : ''}{item.report_at && item.status === 'waiting' ? ` · Due ${new Date(item.report_at).toLocaleString()}` : ''}</span>
                     </div>)}
                     <Pages page={queueSummaries} />
                 </Panel>}

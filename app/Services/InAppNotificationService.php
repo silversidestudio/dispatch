@@ -158,6 +158,15 @@ final class InAppNotificationService
             $logged ? 'The system mailer is in log or test mode. No email was sent.' : 'The system mail service accepted a queue summary for '.$campaign->name.'.', $campaign->id);
     }
 
+    public function dailySummaryEmailHandedToMailer(Organisation $organisation, string $email, int $deliveryId, bool $logged): void
+    {
+        $ids = User::where('email', $email)->where('status', 'active')->whereNotNull('email_verified_at')->pluck('id')->all();
+        $this->notifyOrganisationUsers($organisation->id, $ids, "daily.summary-email:{$deliveryId}", 'organisation',
+            $logged ? 'Daily summary email logged' : 'Daily summary email sent',
+            $logged ? 'The system mailer is in log or test mode. No email was sent.' : 'The system mail service accepted the daily sending summary.',
+            $organisation->id);
+    }
+
     public function importFinished(ContactImport $import): void
     {
         $title = $import->status === 'failed' ? 'Contact import stopped' : 'Contact import complete';

@@ -65,6 +65,8 @@ export default function Editor({
         pacing_auto_growth: campaign?.pacing_auto_growth ?? false,
         pacing_batch_size: String(campaign?.pacing_batch_size ?? ''),
         queue_summary_emails: campaign?.queue_summary_emails ?? [],
+        queue_completion_notifications: campaign?.queue_completion_notifications ?? false,
+        queue_daily_summary: campaign?.queue_daily_summary ?? false,
         name: campaign?.name ?? '',
         subject: campaign?.subject ?? '',
         preview_text: campaign?.preview_text ?? '',
@@ -76,7 +78,6 @@ export default function Editor({
         text_body: campaign?.text_body ?? defaultEmail.text_body,
     });
     const [count, setCount] = useState<{ total: number; eligible: number; previously_sent: number } | null>(null);
-    const [summaryEnabled, setSummaryEnabled] = useState(Boolean(campaign?.queue_summary_emails?.length));
     const [summaryEmails, setSummaryEmails] = useState((campaign?.queue_summary_emails ?? []).join('\n'));
     const { name: appName } = usePage<SharedData>().props;
     const base = `/organisations/${company.id}`;
@@ -116,16 +117,18 @@ export default function Editor({
                 className="space-y-6"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    f.transform((data) => ({ ...data, queue_summary_emails: summaryEnabled ? summaryEmails.split(/[,;\n]+/).map((email) => email.trim()).filter(Boolean) : [] }));
+                    f.transform((data) => ({ ...data, queue_summary_emails: (data.queue_completion_notifications || data.queue_daily_summary) ? summaryEmails.split(/[,;\n]+/).map((email) => email.trim()).filter(Boolean) : [] }));
                     if (campaign) f.patch(`${base}/campaigns/${campaign.id}`);
                     else f.post(base + '/campaigns');
                 }}
             >
                 <CampaignWorkflow status={campaign?.status === 'ready' ? 'ready' : campaign ? 'draft' : 'not_saved'} />
-                <Panel title="Queue summary emails" description="Optionally receive a summary for each sending group, 24 hours after its submission work finishes. Later feedback may still arrive.">
-                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={summaryEnabled} onChange={(e) => setSummaryEnabled(e.target.checked)} /> Email a summary for each queue run</label>
-                    {summaryEnabled && <div className="mt-3 space-y-2">
-                        <label htmlFor="summary-emails" className="text-sm font-medium">Summary email addresses</label>
+                <Panel title="Sending email notifications" description="Choose which updates to receive. Both options are optional.">
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.data.queue_completion_notifications} onChange={(e) => f.setData('queue_completion_notifications', e.target.checked)} /> Notify me when each sending group finishes</label>
+                    <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={f.data.queue_daily_summary} onChange={(e) => f.setData('queue_daily_summary', e.target.checked)} /> Include this campaign in the daily summary</label>
+                    <p className="text-muted-foreground mt-2 text-xs">Group alerts follow submission. The daily email combines opted-in campaigns for this workspace at 09:00 UTC the next day. Provider feedback may arrive later.</p>
+                    {(f.data.queue_completion_notifications || f.data.queue_daily_summary) && <div className="mt-3 space-y-2">
+                        <label htmlFor="summary-emails" className="text-sm font-medium">Notification email addresses</label>
                         <textarea id="summary-emails" className="bg-background min-h-24 w-full rounded-md border p-3 text-sm" value={summaryEmails} required
                             onChange={(e) => setSummaryEmails(e.target.value)} placeholder="One email address per line" />
                         <p className="text-muted-foreground text-xs">Enter up to 10 addresses, one per line or separated by commas.</p>

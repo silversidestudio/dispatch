@@ -8,6 +8,22 @@ use App\Services\InAppNotificationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 
+it('queues a current health hold alert for a verified platform administrator', function () {
+    Queue::fake();
+    [, $organisation, $campaign] = preparedCampaign();
+    $admin = User::factory()->create(['is_platform_admin' => true]);
+    $organisation->forceFill(['sendgrid_health_hold_at' => now(), 'sendgrid_health_hold_reason' => 'Review required.'])->save();
+    $campaign->update(['delivery_mode' => 'sendgrid_live', 'status' => 'paused']);
+
+    $this->actingAs($admin)->from("/platform/companies/{$organisation->id}")
+        ->post("/platform/companies/{$organisation->id}/send-current-hold-alert")
+        ->assertRedirect("/platform/companies/{$organisation->id}");
+    $this->assertDatabaseHas('campaign_notification_outbox', [
+        'organisation_id' => $organisation->id, 'campaign_id' => $campaign->id, 'user_id' => $admin->id, 'status' => 'queued',
+    ]);
+    Queue::assertPushed(SendCampaignStatusEmail::class);
+});
+
 it('alerts owners by default and records mail handoffs in each account inbox', function () {
     Queue::fake();
     config(['mail.default' => 'array']);
@@ -28,27 +44,54 @@ it('alerts owners by default and records mail handoffs in each account inbox', f
     $this->actingAs($admin)->post("/notifications/{$notice->id}/open")->assertRedirect("/platform/companies/{$organisation->id}");
 });
 
-it('prepares one delayed summary per released group and sends each configured address once', function () {
+it('sends optional group alerts and combines daily summaries across campaigns once', function () {
     Queue::fake();
     config(['mail.default' => 'array']);
-    [$user, $organisation, $campaign] = preparedCampaign();
-    $campaign->update(['queue_summary_emails' => ['one@example.test', 'two@example.test'], 'snapshot' => ['delivery_mode' => 'sendgrid_live']]);
+    $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-21 12:00:00', 'UTC'));
+    [, $organisation, $campaign] = preparedCampaign();
+    $campaign->update(['queue_summary_emails' => ['one@example.test'], 'queue_completion_notifications' => true,
+        'queue_daily_summary' => true, 'snapshot' => ['delivery_mode' => 'sendgrid_live']]);
     $campaign->recipients()->create(['organisation_id' => $organisation->id, 'email' => 'recipient@example.test', 'status' => 'accepted', 'pacing_batch' => 1, 'personalisation' => []]);
+    $second = $campaign->replicate();
+    $second->name = 'Second campaign';
+    $second->save();
+    $second->recipients()->create(['organisation_id' => $organisation->id, 'email' => 'other@example.test', 'status' => 'accepted', 'pacing_batch' => 1, 'personalisation' => []]);
     $service = app(CampaignQueueSummaryService::class);
     $service->register($campaign->fresh(), 1, 1);
     $service->register($campaign->fresh(), 1, 1);
+    $service->register($second->fresh(), 1, 1);
     $service->processDue();
-    expect(DB::table('campaign_queue_summaries')->where('campaign_id', $campaign->id)->value('status'))->toBe('waiting');
-    expect(DB::table('campaign_queue_summary_deliveries')->count())->toBe(0);
-    $this->travel(24)->hours();
-    $service->processDue();
-    $service->processDue();
-    expect(DB::table('campaign_queue_summary_deliveries')->count())->toBe(2);
     Queue::assertPushed(SendCampaignQueueSummary::class, 2);
-    $id = DB::table('campaign_queue_summary_deliveries')->value('id');
-    (new SendCampaignQueueSummary($id))->handle();
-    (new SendCampaignQueueSummary($id))->handle();
-    expect(DB::table('campaign_queue_summary_deliveries')->where('id', $id)->value('attempts'))->toBe(1);
+    expect(DB::table('campaign_daily_summary_deliveries')->count())->toBe(0);
+    $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-22 08:59:00', 'UTC'));
+    $service->processDue();
+    expect(DB::table('campaign_daily_summary_deliveries')->count())->toBe(0);
+    $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-22 09:00:00', 'UTC'));
+    $service->processDue();
+    $service->processDue();
+    expect(DB::table('campaign_daily_summary_deliveries')->count())->toBe(1);
+    Queue::assertPushed(\App\Jobs\SendCampaignDailySummary::class, 1);
+    $id = DB::table('campaign_daily_summary_deliveries')->value('id');
+    (new \App\Jobs\SendCampaignDailySummary($id))->handle();
+    (new \App\Jobs\SendCampaignDailySummary($id))->handle();
+    expect(DB::table('campaign_daily_summary_deliveries')->where('id', $id)->value('attempts'))->toBe(1);
+    expect(count(json_decode(DB::table('campaign_daily_summary_deliveries')->value('metrics'), true)['runs']))->toBe(2);
+    $groupId = DB::table('campaign_queue_summary_deliveries')->value('id');
+    (new SendCampaignQueueSummary($groupId))->handle();
+    (new SendCampaignQueueSummary($groupId))->handle();
+    expect(DB::table('campaign_queue_summary_deliveries')->where('id', $groupId)->value('attempts'))->toBe(1);
+});
+
+it('keeps group and daily notification options independent', function () {
+    Queue::fake();
+    [, $organisation, $campaign] = preparedCampaign();
+    $campaign->update(['queue_summary_emails' => ['one@example.test'], 'queue_completion_notifications' => false, 'queue_daily_summary' => true]);
+    $campaign->recipients()->create(['organisation_id' => $organisation->id, 'email' => 'recipient@example.test', 'status' => 'accepted', 'pacing_batch' => 1, 'personalisation' => []]);
+    $service = app(CampaignQueueSummaryService::class);
+    $service->register($campaign->fresh(), 1, 1);
+    $service->processDue();
+    expect(DB::table('campaign_queue_summary_deliveries')->count())->toBe(0);
+    Queue::assertNotPushed(SendCampaignQueueSummary::class);
 });
 
 it('only notifies health recipients when the administrator opts in to a cleared hold', function () {
