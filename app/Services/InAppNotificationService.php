@@ -67,6 +67,26 @@ final class InAppNotificationService
         $this->queueCampaignEmails($campaign, 'finished');
     }
 
+    public function campaignHealthHeld(Campaign $campaign, Organisation $organisation): void
+    {
+        if (! $organisation->sendgrid_health_hold_at) {
+            return;
+        }
+
+        $event = 'held:'.$organisation->sendgrid_health_hold_at->timestamp;
+        $reason = $organisation->sendgrid_health_hold_reason ?: 'SendGrid feedback requires review.';
+        $this->notifyOrganisationUsers(
+            organisationId: $campaign->organisation_id,
+            userIds: $campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by],
+            eventKey: "campaign.{$event}:{$campaign->id}",
+            type: 'campaign',
+            title: 'Campaign sending on hold',
+            body: $reason.' Open the campaign to review the hold and next steps.',
+            targetId: $campaign->id,
+        );
+        $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true);
+    }
+
     public function importFinished(ContactImport $import): void
     {
         $title = $import->status === 'failed' ? 'Contact import stopped' : 'Contact import complete';
@@ -123,7 +143,7 @@ final class InAppNotificationService
         }
     }
 
-    private function queueCampaignEmails(Campaign $campaign, string $event): void
+    private function queueCampaignEmails(Campaign $campaign, string $event, bool $includePlatformAdmins = false): void
     {
         if (! Schema::hasTable('campaign_notification_outbox')) {
             return;
@@ -136,6 +156,10 @@ final class InAppNotificationService
 
         $userIds = array_values(array_unique(array_filter($campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by])));
         $members = $organisation->members()->whereIn('users.id', $userIds)->whereNotNull('users.email_verified_at')->get(['users.id']);
+        if ($includePlatformAdmins) {
+            $members = $members->concat(User::where('is_platform_admin', true)->where('status', 'active')
+                ->whereNotNull('email_verified_at')->get(['id']))->unique('id');
+        }
         foreach ($members as $member) {
             $inserted = DB::table('campaign_notification_outbox')->insertOrIgnore([
                 'campaign_id' => $campaign->id,
@@ -148,7 +172,7 @@ final class InAppNotificationService
                 'updated_at' => now(),
             ]);
             if ($inserted) {
-                SendCampaignStatusEmail::dispatch((int) DB::getPdo()->lastInsertId());
+                SendCampaignStatusEmail::dispatch((int) DB::getPdo()->lastInsertId())->afterCommit();
             }
         }
     }

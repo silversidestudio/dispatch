@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\AuditLog;
+use App\Models\Campaign;
 use App\Models\DeliveryEvent;
 use App\Models\Organisation;
 use Illuminate\Support\Facades\DB;
@@ -107,5 +108,16 @@ class SendGridWarmupHealth
             }
             $organisation->forceFill($changes)->save();
         }, 3);
+
+        $organisation = Organisation::find($organisationId);
+        if ($organisation?->sendgrid_health_hold_at && $organisation->status === 'active') {
+            Campaign::where('organisation_id', $organisationId)->where('delivery_mode', 'sendgrid_live')
+                ->whereIn('status', ['scheduled', 'processing', 'paused'])->orderBy('id')
+                ->chunkById(100, function ($campaigns) use ($organisation) {
+                    foreach ($campaigns as $campaign) {
+                        app(InAppNotificationService::class)->campaignHealthHeld($campaign, $organisation);
+                    }
+                });
+        }
     }
 }
