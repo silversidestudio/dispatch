@@ -62,8 +62,7 @@ class WebhookService
 
         $responseCode = preg_match('/^[245][0-9]{2}/', (string) ($event['response'] ?? ''), $m) ? $m[0] : null;
         $blockCategory = $this->blockCategory($event);
-        $smtpStatus = (string) ($event['status'] ?? '');
-        $permanent = ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'bounce' && (($responseCode && str_starts_with($responseCode, '5')) || preg_match('/^5\./', $smtpStatus));
+        $permanent = SendGridIssueReason::confirmedInvalidRecipient($event);
 
         return ['block_category' => $blockCategory, 'issue_code' => SendGridIssueReason::classify($event, $blockCategory), 'diagnostic' => SendGridIssueReason::diagnostic($event), 'event_id' => substr((string) ($event['sg_event_id'] ?? ''), 0, 255), 'correlation' => substr((string) ($event['dispatch_attempt'] ?? ''), 0, 64), 'type' => ($event['event'] ?? '') === 'bounce' && ($event['type'] ?? '') === 'blocked' ? 'blocked' : substr((string) ($event['event'] ?? 'unknown'), 0, 40), 'timestamp' => (int) ($event['timestamp'] ?? 0), 'provider_message_id' => $messageId, 'email_hash' => isset($event['email']) ? hash('sha256', strtolower(trim((string) $event['email']))) : null, 'http_response_code' => $responseCode, 'bounce_type' => in_array($event['type'] ?? '', ['bounce', 'blocked']) ? $event['type'] : null, 'permanent_failure' => $permanent, 'url' => $this->safeUrl(isset($event['url']) ? (string) $event['url'] : null)];
     }
@@ -158,7 +157,7 @@ class WebhookService
                 'processed' => 'processed',
                 'delivered' => 'delivered',
                 'deferred' => 'temporary_failure',
-                'bounce' => ($e['permanent_failure'] ?? false) === true ? 'permanent_recipient_failure' : 'temporary_failure',
+                'bounce' => ($e['permanent_failure'] ?? false) === true ? 'permanent_recipient_failure' : null,
                 'blocked', 'dropped' => 'sender_policy_rejection',
                 default => null,
             };

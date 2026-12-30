@@ -36,6 +36,17 @@ class SendGridWarmupHealth
         foreach (['observed', 'active_days', 'delivered', 'bounces', 'complaints', 'deferrals', 'blocked'] as $key) {
             $counts[$key] = (int) ($row->{$key} ?? 0);
         }
+        // Older events may predate issue codes. Only recognise the explicit access-denied diagnostic.
+        $access = (clone $events)->where('type', 'bounce')->where(function ($q) {
+            $q->where('metadata->issue_code', 'recipient_access_rejected')
+                ->orWhere(function ($q) {
+                    $q->where('metadata->diagnostic', 'like', '%5.4.1%')
+                        ->where('metadata->diagnostic', 'like', '%access denied%');
+                });
+        });
+        $counts['recipient_access_rejections'] = (clone $access)->distinct()->count('campaign_recipient_id');
+        $counts['bounces'] = (clone $events)->where('type', 'bounce')
+            ->whereNotIn('id', (clone $access)->select('id'))->distinct()->count('campaign_recipient_id');
         $counts['provider_ip_blocks'] = 0;
         if ($organisation->sendgrid_warmup_ip_type === 'shared') {
             $classified = (clone $events)->where('type', 'blocked')->where('metadata->block_category', 'shared_ip_reputation')->select('id');
@@ -43,27 +54,52 @@ class SendGridWarmupHealth
             $counts['blocked'] = (clone $events)->whereIn('type', ['blocked', 'dropped'])->whereNotIn('id', $classified)->distinct()->count('campaign_recipient_id');
         }
         $rates = [];
-        foreach (['bounces', 'complaints', 'deferrals', 'blocked'] as $key) {
+        foreach (['bounces', 'complaints', 'deferrals', 'blocked', 'recipient_access_rejections'] as $key) {
             $rates[$key] = $counts['observed'] ? 100 * $counts[$key] / $counts['observed'] : null;
         }
         $reasons = [];
-        // A complaint is significant even in a small initial cohort.
-        foreach (['complaints' => 'complaint_percent', 'bounces' => 'bounce_percent', 'deferrals' => 'deferred_percent', 'blocked' => 'blocked_percent'] as $metric => $threshold) {
-            if (($metric === 'complaints' || $counts['observed'] >= 20)
-                && $rates[$metric] !== null && $rates[$metric] > $settings[$threshold]) {
-                $reasons[] = ucfirst($metric).' '.round($rates[$metric], 2).'% exceeds '.$settings[$threshold].'%.';
+        $warnings = [];
+        $observed = $counts['observed'];
+        $minimum = $settings['hold_minimum_recipients'];
+        // Complaints remain a strict gate, including in small cohorts.
+        if ($rates['complaints'] !== null && $rates['complaints'] > $settings['complaint_percent']) {
+            $reasons[] = 'Complaints '.round($rates['complaints'], 2).'% exceeds '.$settings['complaint_percent'].'%.';
+        }
+        foreach (['bounces' => ['bounce_percent', 10], 'deferrals' => ['deferred_percent', 25], 'blocked' => ['blocked_percent', 10]] as $metric => [$threshold, $severe]) {
+            if ($observed < 20 || $rates[$metric] === null || $rates[$metric] <= $settings[$threshold]) {
+                continue;
+            }
+            $message = ucfirst($metric).' '.round($rates[$metric], 2).'% exceeds '.$settings[$threshold].'%.';
+            if ($observed >= $minimum || $rates[$metric] >= $severe) {
+                $reasons[] = $message;
+            } else {
+                $warnings[] = $message.' Small sample; monitoring.';
             }
         }
-        $providerIpWarning = $counts['observed'] > 0 && $counts['observed'] >= 20
-            && 100 * $counts['provider_ip_blocks'] / $counts['observed'] > $settings['blocked_percent'];
+        $accessRate = $rates['recipient_access_rejections'];
+        if ($observed >= 20 && $accessRate !== null && $accessRate > $settings['blocked_percent']) {
+            $message = 'Recipient access rejections '.round($accessRate, 2).'%.';
+            if ($observed >= $minimum && ($accessRate >= 10
+                || ($counts['active_days'] >= 2 && $accessRate > $settings['recipient_access_percent']))) {
+                $reasons[] = $message.' Sustained or widespread access rejections require review.';
+            } else {
+                $warnings[] = $message.' Monitoring without stopping the current stage.';
+            }
+        }
+        $providerIpWarning = $observed >= 20
+            && 100 * $counts['provider_ip_blocks'] / $observed > $settings['blocked_percent'];
+        if ($providerIpWarning) {
+            $warnings[] = 'Confirmed shared IP reputation blocks are elevated. Review before increasing volume.';
+        }
         $enough = $counts['delivered'] >= $settings['minimum_recipients']
-            && $counts['active_days'] >= $settings['minimum_active_days'] && ! $providerIpWarning;
+            && $counts['active_days'] >= $settings['minimum_active_days'] && ! $warnings;
 
         return [
             'status' => $reasons ? 'unhealthy' : ($enough ? 'healthy' : 'insufficient'),
             'counts' => $counts,
             'rates' => $rates,
             'reasons' => $reasons,
+            'warnings' => $warnings,
             'provider_ip_warning' => $providerIpWarning,
             'window_days' => $settings['window_days'],
         ];

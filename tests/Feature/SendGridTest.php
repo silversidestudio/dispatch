@@ -318,6 +318,16 @@ it('suppresses complaints hard bounces and provider unsubscribes', function (str
     ingestSg(sgEvent($a, $type, ['type' => 'bounce', ...($type === 'bounce' ? ['response' => '550 5.1.1 mailbox does not exist'] : [])]));
     $this->assertDatabaseHas('suppressions', ['organisation_id' => $o->id, 'email' => $r->email, 'reason' => $reason]);
 })->with([['spamreport', 'complaint'], ['bounce', 'hard_bounce'], ['unsubscribe', 'unsubscribed']]);
+
+it('does not suppress an address for a recipient access or routing rejection', function () {
+    [, $organisation, , $recipient] = sgFixture();
+    $attempt = sgAttempt($recipient);
+    ingestSg(sgEvent($attempt, 'bounce', ['type' => 'bounce', 'response' => '550 5.4.1 Recipient address rejected: Access denied.']));
+
+    $this->assertDatabaseMissing('suppressions', ['organisation_id' => $organisation->id, 'email' => $recipient->email]);
+    $event = DeliveryEvent::where('campaign_recipient_id', $recipient->id)->where('type', 'bounce')->firstOrFail();
+    expect($event->metadata['issue_code'])->toBe('recipient_access_rejected');
+});
 it('processes signed one click POST without a session while GET is harmless', function () {
     [$u,$o,$c,$r] = sgFixture();
     $contact = Contact::find($r->contact_id);

@@ -55,7 +55,7 @@ export default function Company({
         health_checked_at: string | null;
         health_hold_at: string | null;
         health_hold_reason: string | null;
-        health: { status: string; counts: Record<string, number>; rates: Record<string, number | null>; reasons: string[]; window_days: number; provider_ip_warning?: boolean } | null;
+        health: { status: string; counts: Record<string, number>; rates: Record<string, number | null>; reasons: string[]; warnings?: string[]; window_days: number; provider_ip_warning?: boolean } | null;
     };
     counts: Record<string, number>;
     deliveryActivity: { type: string; provider: string | null; total: number; simulated: boolean }[];
@@ -162,6 +162,7 @@ export default function Company({
                                 </div>)}
                             </dl>
                             {Boolean(sendGridWarmup.health.counts.provider_ip_blocks) && <p className="text-muted-foreground">Shared IP reputation blocks · {sendGridWarmup.health.counts.provider_ip_blocks}</p>}
+                            {(sendGridWarmup.health.warnings ?? []).map((warning) => <p key={warning} className="text-amber-700 dark:text-amber-300">{warning}</p>)}
                             {sendGridWarmup.health.provider_ip_warning && <p className="text-amber-700 dark:text-amber-300">Shared IP blocks are elevated. Sending can continue at the current stage while growth waits for feedback to improve.</p>}
                             <p className="text-xs text-muted-foreground">Checked {sendGridWarmup.health_checked_at ?? 'not yet'}. Rates use recipients with feedback.</p>
                         </div>

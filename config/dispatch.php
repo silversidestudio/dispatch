@@ -23,6 +23,8 @@ return [
             'window_days' => max(3, (int) env('DISPATCH_SENDGRID_HEALTH_WINDOW_DAYS', 7)),
             'minimum_recipients' => max(1, (int) env('DISPATCH_SENDGRID_HEALTH_MIN_RECIPIENTS', 50)),
             'minimum_active_days' => max(1, (int) env('DISPATCH_SENDGRID_HEALTH_MIN_ACTIVE_DAYS', 3)),
+            'hold_minimum_recipients' => max(20, (int) env('DISPATCH_SENDGRID_HEALTH_HOLD_MIN_RECIPIENTS', 100)),
+            'recipient_access_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_RECIPIENT_ACCESS_PERCENT', 5)),
             'bounce_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_BOUNCE_PERCENT', 2)),
             'complaint_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_COMPLAINT_PERCENT', 0.1)),
             'deferred_percent' => max(0, (float) env('DISPATCH_SENDGRID_HEALTH_DEFERRED_PERCENT', 5)),

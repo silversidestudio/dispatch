@@ -21,9 +21,9 @@ Each stage must run for at least the interval between the listed days. The sched
 
 ## Health review
 
-The scheduler runs `dispatch:review-sendgrid-health` every five minutes. It reads authenticated live SendGrid webhook events for the organisation over the most recent seven days. Each metric counts unique campaign recipients in the window. The denominator for rates is unique recipients with relevant feedback. A recipient can appear in more than one metric. Bounces include all bounce events and blocked includes blocked and dropped events.
+The scheduler runs `dispatch:review-sendgrid-health` every five minutes. It reads authenticated live SendGrid webhook events for the organisation over the most recent seven days. Each metric counts unique campaign recipients in the window. The denominator for rates is unique recipients with relevant feedback. A recipient can appear in more than one metric. Bounces exclude explicitly identified 5.4.1 access-denied rejections. Blocked includes blocked and dropped events, excluding classified shared-IP reputation blocks on shared-IP accounts.
 
-An increase requires at least 50 delivered recipients and feedback on at least three UTC dates in the window. A missing or sparse feed keeps the current stage. Complaints above 0.1% trigger a hold even with a small sample. Once at least 20 recipients have feedback, bounces above 2%, deferrals above 5%, or blocked/dropped above 2% also trigger a hold. These are internal thresholds, configurable in the environment.
+An increase requires at least 50 delivered recipients and feedback on at least three UTC dates in the window. A missing or sparse feed keeps the current stage. Complaints above 0.1% trigger a hold even with a small sample. For bounces above 2%, deferrals above 5%, or blocked/dropped above 2%, a sample of 20–99 recipients produces a warning unless the rate reaches 10% for bounces/blocks or 25% for deferrals. At 100 observed recipients the threshold triggers a hold. The sample minimum is configurable. Explicit 5.4.1 access-denied events warn above the blocked threshold; at 100 observed recipients they hold at 10% or more, or above 5% across at least two feedback dates. Classified shared-IP reputation blocks warn and prevent growth when elevated. Warnings keep the current stage. These are local policy thresholds, not SendGrid requirements.
 
 An unhealthy result holds live SendGrid sending across the organisation. The hold persists even if later feedback improves. A platform administrator can review **Platform administration → Companies → company → SendGrid warm-up**, record a review note and clear the hold once current feedback is no longer unhealthy. The stage waiting period restarts on clearance. Review and resume any campaigns paused by the guard. A stale health check over 15 minutes old also blocks live sending after the initial grace period. Check the Laravel scheduler and webhook delivery if this occurs.
 
@@ -35,6 +35,8 @@ DISPATCH_SENDGRID_WARMUP_MAX_DAILY_LIMIT=20000
 DISPATCH_SENDGRID_HEALTH_WINDOW_DAYS=7
 DISPATCH_SENDGRID_HEALTH_MIN_RECIPIENTS=50
 DISPATCH_SENDGRID_HEALTH_MIN_ACTIVE_DAYS=3
+DISPATCH_SENDGRID_HEALTH_HOLD_MIN_RECIPIENTS=100
+DISPATCH_SENDGRID_HEALTH_RECIPIENT_ACCESS_PERCENT=5
 DISPATCH_SENDGRID_HEALTH_BOUNCE_PERCENT=2
 DISPATCH_SENDGRID_HEALTH_COMPLAINT_PERCENT=0.1
 DISPATCH_SENDGRID_HEALTH_DEFERRED_PERCENT=5

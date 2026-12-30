@@ -119,7 +119,7 @@ class PlatformCompanyController extends Controller
                 }
                 $health = app(SendGridWarmupHealth::class)->assess($locked);
                 if ($health['status'] === 'unhealthy') {
-                    throw ValidationException::withMessages(['clear_health_hold' => 'Feedback still exceeds a health threshold. Review the results before resuming.']);
+                    throw ValidationException::withMessages(['clear_health_hold' => 'Feedback still exceeds a health threshold. '.implode(' ', $health['reasons'])]);
                 }
                 $holdTimestamp = $locked->sendgrid_health_hold_at->timestamp;
                 if ($data['notify_hold_cleared'] ?? false) {
