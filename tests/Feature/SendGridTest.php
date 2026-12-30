@@ -163,7 +163,7 @@ it('holds ambiguous timeouts and job replays instead of resending', function () 
 });
 it('pauses a queued campaign when its batch exceeds the latest platform warm-up approval', function () {
     [$u,$o,$c,$r] = sgFixture();
-    $o->forceFill(['sendgrid_warmup_started_at' => now()])->save();
+    $o->forceFill(['sendgrid_warmup_started_at' => now(), 'sendgrid_warmup_stage_index' => 0])->save();
     Http::fake();
 
     app(SendGridSubmissionService::class)->handle($r->id);

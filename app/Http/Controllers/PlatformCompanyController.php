@@ -23,6 +23,26 @@ use Inertia\Inertia;
 
 class PlatformCompanyController extends Controller
 {
+    public function sendCurrentHoldAlert(Request $request, Organisation $organisation)
+    {
+        Gate::authorize('platform');
+        abort_unless($request->user()->email_verified_at, 403);
+        abort_unless($organisation->status === 'active' && $organisation->sendgrid_health_hold_at, 422, 'There is no current health hold.');
+        $campaign = \App\Models\Campaign::where('organisation_id', $organisation->id)->where('delivery_mode', 'sendgrid_live')
+            ->whereIn('status', ['scheduled', 'processing', 'paused'])->latest('id')->first();
+        if (! $campaign) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['hold_alert' => 'There is no active live campaign on hold.']);
+        }
+        $id = DB::table('campaign_notification_outbox')->insertGetId([
+            'campaign_id' => $campaign->id, 'organisation_id' => $organisation->id, 'user_id' => $request->user()->id,
+            'event' => 'held:manual:'.\Illuminate\Support\Str::uuid(), 'status' => 'queued', 'attempts' => 0,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        \App\Jobs\SendCampaignStatusEmail::dispatch($id)->afterCommit();
+
+        return back()->with('success', 'Current hold alert queued for your configured alert address.');
+    }
+
     public function store(Request $r)
     {
         Gate::authorize('platform');
@@ -74,6 +94,7 @@ class PlatformCompanyController extends Controller
             'paused' => ['required', 'boolean'],
             'pause_reason' => ['nullable', 'string', 'max:500', 'required_if:paused,1'],
             'clear_health_hold' => ['sometimes', 'boolean'],
+            'notify_hold_cleared' => ['sometimes', 'boolean'],
             'health_review_note' => ['nullable', 'string', 'min:10', 'max:500', 'required_if:clear_health_hold,1'],
         ]);
 
@@ -99,6 +120,10 @@ class PlatformCompanyController extends Controller
                 $health = app(SendGridWarmupHealth::class)->assess($locked);
                 if ($health['status'] === 'unhealthy') {
                     throw ValidationException::withMessages(['clear_health_hold' => 'Feedback still exceeds a health threshold. Review the results before resuming.']);
+                }
+                $holdTimestamp = $locked->sendgrid_health_hold_at->timestamp;
+                if ($data['notify_hold_cleared'] ?? false) {
+                    DB::afterCommit(fn () => app(\App\Services\InAppNotificationService::class)->healthHoldCleared($locked, $holdTimestamp));
                 }
                 $locked->forceFill([
                     'sendgrid_health_hold_at' => null,

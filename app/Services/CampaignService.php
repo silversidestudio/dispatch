@@ -302,6 +302,9 @@ class CampaignService
             $this->requireState($c, ['paused']);
             $c->update(['status' => $c->paused_from ?? 'processing', 'paused_from' => null]);
             AuditLog::record('campaign.resumed', $c->organisation_id, ['campaign_id' => $c->id]);
+            if (! Organisation::whereKey($c->organisation_id)->value('sendgrid_health_hold_at')) {
+                DB::afterCommit(fn () => app(InAppNotificationService::class)->campaignResumed($c));
+            }
             if ($c->recipient_snapshot_status === 'building') {
                 BuildCampaignRecipientSnapshot::dispatch($c->id)->afterCommit();
             } else {

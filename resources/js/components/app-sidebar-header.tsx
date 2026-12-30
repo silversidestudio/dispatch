@@ -7,8 +7,17 @@ import { type BreadcrumbItem } from '@/types';
 import { Link, router, usePage } from '@inertiajs/react';
 import { Bell, CheckCheck, Search } from 'lucide-react';
 import { SharedData } from '@/types';
+import { useEffect } from 'react';
 export function AppSidebarHeader({ breadcrumbs = [] }: { breadcrumbs?: BreadcrumbItem[] }) {
     const { auth, organisations, notifications } = usePage<SharedData>().props;
+    useEffect(() => {
+        const refresh = () => {
+            if (document.visibilityState === 'visible') router.reload({ only: ['notifications'] });
+        };
+        const timer = window.setInterval(refresh, 60000);
+        document.addEventListener('visibilitychange', refresh);
+        return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
+    }, []);
     return (
         <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b px-4 md:px-6">
             <div className="flex items-center gap-2">

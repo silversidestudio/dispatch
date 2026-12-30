@@ -75,16 +75,87 @@ final class InAppNotificationService
 
         $event = 'held:'.$organisation->sendgrid_health_hold_at->timestamp;
         $reason = $organisation->sendgrid_health_hold_reason ?: 'SendGrid feedback requires review.';
+        $userIds = $this->alertMemberIds($campaign, $organisation);
         $this->notifyOrganisationUsers(
             organisationId: $campaign->organisation_id,
-            userIds: $campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by],
+            userIds: $userIds,
             eventKey: "campaign.{$event}:{$campaign->id}",
             type: 'campaign',
             title: 'Campaign sending on hold',
             body: $reason.' Open the campaign to review the hold and next steps.',
             targetId: $campaign->id,
         );
-        $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true);
+        $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true, userIds: $userIds);
+    }
+
+    public function campaignResumed(Campaign $campaign): void
+    {
+        $organisation = Organisation::whereKey($campaign->organisation_id)->where('status', 'active')->first();
+        if (! $organisation) {
+            return;
+        }
+        $event = 'resumed:'.Str::uuid();
+        $userIds = $this->alertMemberIds($campaign, $organisation);
+        $this->notifyOrganisationUsers($organisation->id, $userIds, "campaign.{$event}:{$campaign->id}", 'campaign',
+            'Campaign resumed', 'The campaign was resumed. Sending remains subject to the usual checks.', $campaign->id);
+        $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true, userIds: $userIds);
+    }
+
+    public function healthHoldCleared(Organisation $organisation, int $holdTimestamp): void
+    {
+        $previousRecipients = DB::table('campaign_notification_outbox')->where('organisation_id', $organisation->id)
+            ->where('event', 'held:'.$holdTimestamp);
+        Campaign::where('organisation_id', $organisation->id)->where('delivery_mode', 'sendgrid_live')
+            ->where(fn ($q) => $q->whereIn('status', ['scheduled', 'processing', 'paused'])
+                ->orWhereIn('id', (clone $previousRecipients)->select('campaign_id')))->orderBy('id')
+            ->chunkById(100, function ($campaigns) use ($organisation, $holdTimestamp, $previousRecipients) {
+                foreach ($campaigns as $campaign) {
+                    $event = 'cleared:'.$holdTimestamp;
+                    $ids = array_values(array_unique(array_merge($this->alertMemberIds($campaign, $organisation),
+                        (clone $previousRecipients)->where('campaign_id', $campaign->id)->pluck('user_id')->all())));
+                    $this->notifyOrganisationUsers($organisation->id, $ids, "campaign.{$event}:{$campaign->id}", 'campaign',
+                        'SendGrid health hold cleared', 'The health hold was cleared. A paused campaign may still need to be resumed.', $campaign->id);
+                    $this->queueCampaignEmails($campaign, $event, includePlatformAdmins: true, userIds: $ids);
+                }
+            });
+    }
+
+    private function alertMemberIds(Campaign $campaign, Organisation $organisation): array
+    {
+        $preferences = $organisation->campaign_alert_preferences ?? [];
+        $ids = $campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by];
+        $ids = array_merge($ids, $preferences['additional_user_ids'] ?? []);
+        if ($preferences['notify_owners'] ?? true) {
+            $ids = array_merge($ids, $organisation->members()->wherePivot('role', 'owner')->pluck('users.id')->all());
+        }
+
+        return array_values(array_unique(array_filter($ids)));
+    }
+
+    public function emailHandedToMailer(Campaign $campaign, User $user, int $outboxId, bool $platformOnly, bool $logged = false): void
+    {
+        if (! Schema::hasTable('notifications')) {
+            return;
+        }
+        DB::table('notifications')->insertOrIgnore([
+            'id' => (string) Str::uuid(), 'type' => $platformOnly ? 'platform_campaign' : 'campaign',
+            'notifiable_type' => User::class, 'notifiable_id' => $user->id,
+            'event_key' => "campaign.email-sent:{$outboxId}",
+            'data' => json_encode([
+                'type' => $platformOnly ? 'platform_campaign' : 'campaign',
+                'title' => $logged ? 'Campaign alert email logged' : 'Campaign alert email sent',
+                'body' => $logged ? 'The system mailer is in log or test mode. No email was sent.' : ($platformOnly ? 'The system mail service accepted a campaign alert for a company you administer.' : 'The system mail service accepted an alert for '.$campaign->name.'.'),
+                'organisation_id' => $campaign->organisation_id, 'target_id' => $campaign->id,
+            ], JSON_THROW_ON_ERROR), 'created_at' => now(),
+        ]);
+    }
+
+    public function summaryEmailHandedToMailer(Campaign $campaign, string $email, int $deliveryId, bool $logged): void
+    {
+        $ids = User::where('email', $email)->where('status', 'active')->whereNotNull('email_verified_at')->pluck('id')->all();
+        $this->notifyOrganisationUsers($campaign->organisation_id, $ids, "campaign.summary-email:{$deliveryId}", 'campaign',
+            $logged ? 'Queue summary email logged' : 'Queue summary email sent',
+            $logged ? 'The system mailer is in log or test mode. No email was sent.' : 'The system mail service accepted a queue summary for '.$campaign->name.'.', $campaign->id);
     }
 
     public function importFinished(ContactImport $import): void
@@ -143,7 +214,7 @@ final class InAppNotificationService
         }
     }
 
-    private function queueCampaignEmails(Campaign $campaign, string $event, bool $includePlatformAdmins = false): void
+    private function queueCampaignEmails(Campaign $campaign, string $event, bool $includePlatformAdmins = false, ?array $userIds = null): void
     {
         if (! Schema::hasTable('campaign_notification_outbox')) {
             return;
@@ -154,7 +225,7 @@ final class InAppNotificationService
             return;
         }
 
-        $userIds = array_values(array_unique(array_filter($campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by])));
+        $userIds = array_values(array_unique(array_filter($userIds ?? $campaign->snapshot['notification_user_ids'] ?? [$campaign->created_by])));
         $members = $organisation->members()->whereIn('users.id', $userIds)->whereNotNull('users.email_verified_at')->get(['users.id']);
         if ($includePlatformAdmins) {
             $members = $members->concat(User::where('is_platform_admin', true)->where('status', 'active')

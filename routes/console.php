@@ -111,6 +111,11 @@ Artisan::command('dispatch:retry-campaign-notifications', function () {
     $this->info('Queued '.$queued->count().' campaign status email(s) for delivery or retry.');
 });
 Schedule::command('dispatch:retry-campaign-notifications')->everyMinute()->withoutOverlapping();
+Artisan::command('dispatch:process-queue-summaries', function () {
+    app(\App\Services\CampaignQueueSummaryService::class)->processDue();
+    $this->info('Campaign queue summaries checked.');
+})->purpose('Prepare delayed queue-run summaries and dispatch due email notifications');
+Schedule::command('dispatch:process-queue-summaries')->everyMinute()->withoutOverlapping();
 Artisan::command('dispatch:prune-feedback', function () {
     $b = WebhookBatch::where('status', 'completed')->where('created_at', '<', now()->subDays(max(1, config('dispatch.retention.webhook_days'))))->delete();
     $e = DeliveryEvent::whereIn('type', ['open', 'click'])->where('created_at', '<', now()->subDays(max(1, config('dispatch.retention.engagement_days'))))->delete();

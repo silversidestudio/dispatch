@@ -64,6 +64,7 @@ export default function Editor({
         single_wave_only: campaign?.single_wave_only ?? false,
         pacing_auto_growth: campaign?.pacing_auto_growth ?? false,
         pacing_batch_size: String(campaign?.pacing_batch_size ?? ''),
+        queue_summary_emails: campaign?.queue_summary_emails ?? [],
         name: campaign?.name ?? '',
         subject: campaign?.subject ?? '',
         preview_text: campaign?.preview_text ?? '',
@@ -75,8 +76,11 @@ export default function Editor({
         text_body: campaign?.text_body ?? defaultEmail.text_body,
     });
     const [count, setCount] = useState<{ total: number; eligible: number; previously_sent: number } | null>(null);
+    const [summaryEnabled, setSummaryEnabled] = useState(Boolean(campaign?.queue_summary_emails?.length));
+    const [summaryEmails, setSummaryEmails] = useState((campaign?.queue_summary_emails ?? []).join('\n'));
     const { name: appName } = usePage<SharedData>().props;
     const base = `/organisations/${company.id}`;
+    const campaignId = campaign?.id;
     const allBatchSizes = [50, 100, 250, 500, 1000, 2000, 2500, 3000, 5000, 7500, 10000, 20000];
     const isLiveDelivery = ['sendgrid_live', 'smtp_live'].includes(f.data.delivery_mode);
     const isPacedSimulation = f.data.delivery_mode === 'simulation' && simulationPacingIntervalMinutes > 0;
@@ -93,7 +97,7 @@ export default function Editor({
         setCount(null);
         if (!f.data.audience_id) return;
         const controller = new AbortController();
-        const campaignQuery = campaign?.id ? `&campaign_id=${campaign.id}` : '';
+        const campaignQuery = campaignId ? `&campaign_id=${campaignId}` : '';
         fetch(`${base}/audience-preview?type=${f.data.audience_type}&id=${f.data.audience_id}${campaignQuery}`, {
             signal: controller.signal,
             headers: { Accept: 'application/json' },
@@ -102,7 +106,7 @@ export default function Editor({
             .then(setCount)
             .catch(() => {});
         return () => controller.abort();
-    }, [base, f.data.audience_type, f.data.audience_id]);
+    }, [base, campaignId, f.data.audience_type, f.data.audience_id]);
     return (
         <Workspace
             title={campaign ? 'Edit campaign draft' : 'Create campaign'}
@@ -112,11 +116,22 @@ export default function Editor({
                 className="space-y-6"
                 onSubmit={(e) => {
                     e.preventDefault();
+                    f.transform((data) => ({ ...data, queue_summary_emails: summaryEnabled ? summaryEmails.split(/[,;\n]+/).map((email) => email.trim()).filter(Boolean) : [] }));
                     if (campaign) f.patch(`${base}/campaigns/${campaign.id}`);
                     else f.post(base + '/campaigns');
                 }}
             >
                 <CampaignWorkflow status={campaign?.status === 'ready' ? 'ready' : campaign ? 'draft' : 'not_saved'} />
+                <Panel title="Queue summary emails" description="Optionally receive a summary for each sending group, 24 hours after its submission work finishes. Later feedback may still arrive.">
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={summaryEnabled} onChange={(e) => setSummaryEnabled(e.target.checked)} /> Email a summary for each queue run</label>
+                    {summaryEnabled && <div className="mt-3 space-y-2">
+                        <label htmlFor="summary-emails" className="text-sm font-medium">Summary email addresses</label>
+                        <textarea id="summary-emails" className="bg-background min-h-24 w-full rounded-md border p-3 text-sm" value={summaryEmails} required
+                            onChange={(e) => setSummaryEmails(e.target.value)} placeholder="One email address per line" />
+                        <p className="text-muted-foreground text-xs">Enter up to 10 addresses, one per line or separated by commas.</p>
+                    </div>}
+                    {Object.entries(f.errors).filter(([key]) => key.startsWith('queue_summary_emails')).map(([key, message]) => <p key={key} className="text-destructive text-sm">{message}</p>)}
+                </Panel>
                 <Panel title="Campaign details">
                     <div className="grid gap-4 md:grid-cols-2">
                         <Field label="Campaign name" required value={f.data.name} change={(v) => f.setData('name', v)} />

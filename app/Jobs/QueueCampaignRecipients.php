@@ -6,6 +6,7 @@ use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\Organisation;
 use App\Services\CampaignService;
+use App\Services\CampaignQueueSummaryService;
 use App\Services\SendGridWarmupGuard;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -86,6 +87,8 @@ class QueueCampaignRecipients implements ShouldQueue
                 $lockedCampaign->update(['pacing_batch_end' => $firstBatch + $units - 1]);
             }
             $lastBatch = $autoGrowth ? (int) $lockedCampaign->pacing_batch_end : $firstBatch;
+
+            app(CampaignQueueSummaryService::class)->register($lockedCampaign, $firstBatch, $lastBatch);
 
             $query = $lockedCampaign->recipients()
                 ->whereIn('status', ['pending', 'deferred'])

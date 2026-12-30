@@ -5,13 +5,14 @@ namespace App\Jobs;
 use App\Models\Campaign;
 use App\Models\Organisation;
 use App\Models\User;
+use App\Services\CampaignAlertMailer;
+use App\Services\InAppNotificationService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
 
 class SendCampaignStatusEmail implements ShouldQueue
 {
@@ -31,7 +32,7 @@ class SendCampaignStatusEmail implements ShouldQueue
     public function handle(): void
     {
         $outbox = DB::table('campaign_notification_outbox')->where('id', $this->outboxId)->first();
-        if (! $outbox || $outbox->status === 'sent') {
+        if (! $outbox || in_array($outbox->status, ['sent', 'logged'], true)) {
             return;
         }
 
@@ -45,8 +46,10 @@ class SendCampaignStatusEmail implements ShouldQueue
         $organisation = Organisation::whereKey($outbox->organisation_id)->where('status', 'active')->first();
         $user = $organisation?->members()->where('users.id', $outbox->user_id)->first();
         $held = str_starts_with($outbox->event, 'held:');
+        $resumed = str_starts_with($outbox->event, 'resumed:');
+        $cleared = str_starts_with($outbox->event, 'cleared:');
         $platformOnly = false;
-        if ($held && ! $user && $organisation) {
+        if (($held || $resumed || $cleared) && ! $user && $organisation) {
             $user = User::whereKey($outbox->user_id)->where('is_platform_admin', true)->where('status', 'active')->first();
             $platformOnly = (bool) $user;
         }
@@ -64,15 +67,23 @@ class SendCampaignStatusEmail implements ShouldQueue
         $mode = $campaign->snapshot['delivery_mode'] ?? $campaign->delivery_mode ?? 'simulation';
         $simulation = $mode === 'simulation';
         $provider = ($campaign->snapshot['provider'] ?? 'sendgrid') === 'smtp' ? 'SMTP relay' : 'SendGrid';
-        $subject = $held ? "$appName: campaign sending on hold" : ($outbox->event === 'started'
+        $subject = $held ? "$appName: campaign sending on hold" : ($cleared ? "$appName: SendGrid health hold cleared" : ($resumed ? "$appName: campaign resumed" : ($outbox->event === 'started'
             ? "$appName: campaign processing started"
-            : "$appName: campaign processing complete");
+            : "$appName: campaign processing complete")));
 
         if ($held) {
             $reason = $organisation->sendgrid_health_hold_reason ?: 'The SendGrid health hold may have been cleared since this alert.';
             $body = $platformOnly
                 ? "SendGrid placed sending for {$organisation->name} on hold. $reason\n\nReview the company health settings: ".url("/platform/companies/{$organisation->id}")
                 : "Sending for \"{$campaign->name}\" was placed on hold. $reason\n\nReview the campaign for its current status and next steps: ".url("/organisations/{$campaign->organisation_id}/campaigns/{$campaign->id}");
+        } elseif ($cleared) {
+            $body = $platformOnly
+                ? "The SendGrid health hold for {$organisation->name} was cleared. Paused campaigns may still need to be resumed.\n\nReview the company settings: ".url("/platform/companies/{$organisation->id}")
+                : "The SendGrid health hold for \"{$campaign->name}\" was cleared. A paused campaign may still need to be resumed.\n\nView campaign: ".url("/organisations/{$campaign->organisation_id}/campaigns/{$campaign->id}");
+        } elseif ($resumed) {
+            $body = $platformOnly
+                ? "A campaign for {$organisation->name} was resumed. Sending remains subject to health checks.\n\nReview the company settings: ".url("/platform/companies/{$organisation->id}")
+                : "Campaign \"{$campaign->name}\" was resumed. Sending remains subject to health checks.\n\nView campaign: ".url("/organisations/{$campaign->organisation_id}/campaigns/{$campaign->id}");
         } elseif ($outbox->event === 'started') {
             $body = $simulation
                 ? "The simulation for \"{$campaign->name}\" has started. It is processing in the background; no email is being sent.\n\nView campaign: ".url("/organisations/{$campaign->organisation_id}/campaigns/{$campaign->id}")
@@ -88,10 +99,8 @@ class SendCampaignStatusEmail implements ShouldQueue
         }
 
         try {
-            Mail::raw($body, function ($message) use ($user, $subject, $held) {
-                $address = $held && $user->is_platform_admin ? ($user->queue_hold_alert_email ?: $user->email) : $user->email;
-                $message->to($address)->subject($subject);
-            });
+            $address = ($held || $resumed || $cleared) && $user->is_platform_admin ? ($user->queue_hold_alert_email ?: $user->email) : $user->email;
+            app(CampaignAlertMailer::class)->send($organisation, $address, $subject, $body);
         } catch (\Throwable $exception) {
             DB::table('campaign_notification_outbox')->where('id', $this->outboxId)->update([
                 'status' => 'queued',
@@ -102,12 +111,14 @@ class SendCampaignStatusEmail implements ShouldQueue
             throw $exception;
         }
 
+        $logged = in_array(config('mail.default'), ['log', 'array'], true);
         DB::table('campaign_notification_outbox')->where('id', $this->outboxId)->update([
-            'status' => 'sent',
-            'sent_at' => now(),
+            'status' => $logged ? 'logged' : 'sent',
+            'sent_at' => $logged ? null : now(),
             'last_error' => null,
             'updated_at' => now(),
         ]);
+        app(InAppNotificationService::class)->emailHandedToMailer($campaign, $user, $this->outboxId, $platformOnly, $logged);
     }
 
     public function failed(?\Throwable $exception): void

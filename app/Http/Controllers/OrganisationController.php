@@ -114,12 +114,29 @@ class OrganisationController extends Controller
         return back()->with('success', 'Campaign pacing settings saved. New campaigns use these intervals; scheduled campaigns keep their saved settings.');
     }
 
+    public function updateCampaignAlerts(Request $r, Organisation $organisation)
+    {
+        Gate::authorize('manageMembers', $organisation);
+        $data = $r->validate(['notify_owners' => ['required', 'boolean'], 'additional_user_ids' => ['present', 'array', 'max:50'],
+            'additional_user_ids.*' => ['integer', 'distinct']]);
+        $ids = array_map('intval', $data['additional_user_ids']);
+        $valid = $organisation->members()->where('users.status', 'active')->whereNotNull('users.email_verified_at')
+            ->whereIn('users.id', $ids)->count();
+        if ($valid !== count($ids)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['additional_user_ids' => 'Choose active, verified members of this workspace.']);
+        }
+        $organisation->forceFill(['campaign_alert_preferences' => ['notify_owners' => (bool) $data['notify_owners'], 'additional_user_ids' => $ids]])->save();
+        AuditLog::record('organisation.campaign_alerts_updated', $organisation->id);
+
+        return back()->with('success', 'Campaign alert preferences saved.');
+    }
+
     public function show(Request $r, Organisation $organisation)
     {
         Gate::authorize('view', $organisation);
         $owner = Gate::allows('manageMembers', $organisation);
 
-        return Inertia::render('organisation-settings', ['organisation' => ['id' => $organisation->id, 'name' => $organisation->name, 'website' => $organisation->website, 'postal_address' => $organisation->postal_address, 'email_branding' => $organisation->email_branding, 'workspace_branding' => $organisation->workspace_branding, 'max_campaign_recipients' => $organisation->max_campaign_recipients, 'platform_max_campaign_recipients' => max(1, (int) config('dispatch.max_recipients')), 'campaign_pacing_interval_hours' => (int) ($organisation->campaign_pacing_interval_hours ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)), 'simulation_pacing_interval_minutes' => (int) ($organisation->simulation_pacing_interval_minutes ?? 0), 'tracking' => ['open' => (bool) $organisation->open_tracking_enabled, 'click' => (bool) $organisation->click_tracking_enabled, 'reviewed_at' => $organisation->tracking_reviewed_at], 'public_subscriptions_enabled' => (bool) $organisation->public_subscriptions_enabled, 'privacy_policy_url' => $organisation->privacy_policy_url], 'canUpdate' => Gate::allows('update', $organisation), 'canManageMembers' => $owner, 'members' => $owner ? $organisation->members()->get()->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'role' => $u->pivot->role]) : [], 'invitations' => $owner ? DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']) : []]);
+        return Inertia::render('organisation-settings', ['organisation' => ['id' => $organisation->id, 'name' => $organisation->name, 'website' => $organisation->website, 'postal_address' => $organisation->postal_address, 'email_branding' => $organisation->email_branding, 'workspace_branding' => $organisation->workspace_branding, 'campaign_alert_preferences' => $owner ? $organisation->campaign_alert_preferences : null, 'max_campaign_recipients' => $organisation->max_campaign_recipients, 'platform_max_campaign_recipients' => max(1, (int) config('dispatch.max_recipients')), 'campaign_pacing_interval_hours' => (int) ($organisation->campaign_pacing_interval_hours ?? config('dispatch.campaign_queue.pacing_interval_hours', 7)), 'simulation_pacing_interval_minutes' => (int) ($organisation->simulation_pacing_interval_minutes ?? 0), 'tracking' => ['open' => (bool) $organisation->open_tracking_enabled, 'click' => (bool) $organisation->click_tracking_enabled, 'reviewed_at' => $organisation->tracking_reviewed_at], 'public_subscriptions_enabled' => (bool) $organisation->public_subscriptions_enabled, 'privacy_policy_url' => $organisation->privacy_policy_url], 'canUpdate' => Gate::allows('update', $organisation), 'canManageMembers' => $owner, 'members' => $owner ? $organisation->members()->get()->map(fn ($u) => ['id' => $u->id, 'name' => $u->name, 'email' => $u->email, 'role' => $u->pivot->role]) : [], 'invitations' => $owner ? DB::table('organisation_invitations')->where('organisation_id', $organisation->id)->get(['id', 'email', 'role', 'expires_at']) : []]);
     }
 
     public function invite(Request $r, Organisation $organisation)

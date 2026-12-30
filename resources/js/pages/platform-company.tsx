@@ -84,6 +84,7 @@ export default function Company({
         paused: Boolean(sendGridWarmup.paused_at),
         pause_reason: sendGridWarmup.pause_reason ?? '',
         clear_health_hold: false as boolean,
+        notify_hold_cleared: false as boolean,
         health_review_note: '',
     });
     const { flash, errors } = usePage<SharedData>().props;
@@ -166,6 +167,10 @@ export default function Company({
                         </div>
                     )}
                     {sendGridWarmup.health_hold_at && <p className="mt-2 font-medium text-amber-700 dark:text-amber-400">Health hold · {sendGridWarmup.health_hold_reason}</p>}
+                    {sendGridWarmup.health_hold_at && <Button type="button" variant="outline" className="mt-3"
+                        onClick={() => router.post(`${base}/send-current-hold-alert`, {}, { preserveScroll: true })}>
+                        Send current hold alert to me
+                    </Button>}
                     {sendGridWarmup.configuration_error && <p className="mt-2 text-amber-700 dark:text-amber-400">{sendGridWarmup.configuration_error}</p>}
                     <div className="mt-4">
                         <p className="font-medium">Warm-up progression</p>
@@ -209,7 +214,7 @@ export default function Company({
                     className="grid max-w-3xl gap-4 md:grid-cols-2"
                     onSubmit={(event) => {
                         event.preventDefault();
-                        warmup.patch(`${base}/sendgrid-warmup`, { onSuccess: () => warmup.reset('clear_health_hold', 'health_review_note') });
+                        warmup.patch(`${base}/sendgrid-warmup`, { onSuccess: () => warmup.reset('clear_health_hold', 'notify_hold_cleared', 'health_review_note') });
                     }}
                 >
                     <div>
@@ -246,13 +251,16 @@ export default function Company({
                     </div>
                     {sendGridWarmup.health_hold_at && <div className="space-y-2 md:col-span-2">
                         <label className="flex items-center gap-2 text-sm font-medium">
-                            <input type="checkbox" checked={warmup.data.clear_health_hold} onChange={(event) => warmup.setData('clear_health_hold', event.target.checked)} />
+                            <input type="checkbox" checked={warmup.data.clear_health_hold} onChange={(event) => warmup.setData({ ...warmup.data, clear_health_hold: event.target.checked, notify_hold_cleared: false })} />
                             Clear health hold after reviewing feedback
                         </label>
-                        {warmup.data.clear_health_hold && <div>
+                        {warmup.data.clear_health_hold && <><label className="flex items-center gap-2 text-sm">
+                            <input type="checkbox" checked={warmup.data.notify_hold_cleared} onChange={(event) => warmup.setData('notify_hold_cleared', event.target.checked)} />
+                            Notify health alert recipients that the hold was cleared
+                        </label><div>
                             <Label htmlFor="health-review-note">Review note</Label>
                             <Input id="health-review-note" value={warmup.data.health_review_note} onChange={(event) => warmup.setData('health_review_note', event.target.value)} required minLength={10} />
-                        </div>}
+                        </div></>}
                     </div>}
                     <div className="md:col-span-2">
                         <Errors errors={warmup.errors} />

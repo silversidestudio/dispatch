@@ -17,7 +17,7 @@ it('creates one recipient-only completion notification and opens the campaign re
     app(CampaignService::class)->complete($campaign->id);
     app(CampaignService::class)->complete($campaign->id);
 
-    $notifications = DB::table('notifications')->where('notifiable_id', $user->id)->get();
+    $notifications = DB::table('notifications')->where('notifiable_id', $user->id)->where('event_key', "campaign.completed:{$campaign->id}")->get();
     expect($notifications)->toHaveCount(1);
     expect(json_decode($notifications->first()->data, true)['title'])->toBe('Campaign sending complete');
 

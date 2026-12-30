@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Campaign;
 use App\Models\ContactImport;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
 
 class NotificationController extends Controller
@@ -15,6 +16,14 @@ class NotificationController extends Controller
 
         $item = $request->user()->notifications()->whereKey($notification)->firstOrFail();
         $data = $item->data;
+        if (($data['type'] ?? null) === 'platform_campaign') {
+            Gate::authorize('platform');
+            $organisation = \App\Models\Organisation::whereKey((int) ($data['organisation_id'] ?? 0))->firstOrFail();
+            Campaign::where('organisation_id', $organisation->id)->whereKey((int) ($data['target_id'] ?? 0))->firstOrFail();
+            $item->markAsRead();
+
+            return redirect("/platform/companies/{$organisation->id}");
+        }
         $organisation = $request->user()->organisations()
             ->where('organisations.status', 'active')
             ->whereKey((int) ($data['organisation_id'] ?? 0))

@@ -29,6 +29,8 @@ export default function Detail({
     events,
     deliveryIssues,
     history,
+    notificationHistory,
+    queueSummaries,
     eventsPerPage,
     historyPerPage,
     canManage,
@@ -50,7 +52,7 @@ export default function Detail({
         daily_used: number;
         daily_remaining: number;
     };
-    campaignHold: { reason: string; next_at: string | null; review_at?: string | null } | null;
+    campaignHold: { reason: string; next_at: string | null; review_at?: string | null; health_review?: { window_days: number; counts: Record<string, number>; checked_at: string | null } | null } | null;
     preflight: {
         sender: string;
         pilot?: { enabled: boolean; recipient_allowlist_enabled: boolean; daily_limit: number };
@@ -70,6 +72,8 @@ export default function Detail({
     events: Page<{ id: number; type: string; created_at: string; simulated: boolean }>;
     deliveryIssues: Page<{ id: number; type: string; email: string | null; occurred_at: string; smtp_code: string | null; reason: string; diagnostic: string | null }>;
     history: Page<{ id: number; action: string; created_at: string; metadata?: { diagnostic?: string } }>;
+    notificationHistory: Page<{ id: number; event: string; status: string; sent_at: string | null; created_at: string; member_name: string | null }>;
+    queueSummaries: Page<{ id: number; first_batch: number; last_batch: number; status: string; finished_at: string | null; report_at: string | null; sent_count: number; attention_count: number }>;
     eventsPerPage: number;
     historyPerPage: number;
     canManage: boolean;
@@ -303,7 +307,7 @@ export default function Detail({
                 <div className="mb-5 rounded-xl border border-primary/25 bg-primary/5 p-4 text-sm" role="status">
                     <p className="font-semibold">{mode === 'simulation' ? 'Paced simulation' : 'Batched live sending'}</p>
                     <p className="text-muted-foreground mt-1">
-                        {campaign.pacing_auto_growth && mode === 'sendgrid_live'
+                        {campaignHold && !campaignHold.next_at ? ' The next group is on hold until the issue is resolved.' : campaign.pacing_auto_growth && mode === 'sendgrid_live'
                             ? `Automatic batch growth follows the current warm-up allowance, with a ${pacingIntervalHours}-hour gap after each group finishes.`
                             : `Up to ${Number(campaign.pacing_batch_size).toLocaleString()} recipients per batch, with a ${mode === 'simulation' ? `${simulationPacingIntervalMinutes}-minute` : `${pacingIntervalHours}-hour`} gap after each batch has finished.`}
                         {campaign.pacing_auto_growth && mode === 'sendgrid_live'
@@ -334,6 +338,10 @@ export default function Detail({
                                     : 'No automatic sending time is set. An administrator must resolve the hold and resume the campaign if paused.'}
                             </p>
                             {campaignHold.review_at && <p className="text-muted-foreground mt-1">Next scheduled health review {new Date(campaignHold.review_at).toLocaleString()} (local time). The hold remains until an administrator clears it.</p>}
+                            {campaignHold.health_review && <p className="text-muted-foreground mt-2 text-sm">
+                                Latest {campaignHold.health_review.window_days}-day review · {campaignHold.health_review.counts.observed ?? 0} recipients with feedback · {campaignHold.health_review.counts.bounces ?? 0} bounced · {campaignHold.health_review.counts.blocked ?? 0} counted as blocked.
+                                {campaignHold.health_review.checked_at && ` Checked ${campaignHold.health_review.checked_at} UTC.`}
+                            </p>}
                         </div>
                     </div>
                 </section>
@@ -350,7 +358,7 @@ export default function Detail({
                         <div className="min-w-0">
                             <h2 className="font-semibold" aria-live="polite">
                                 {campaign.status === 'processing'
-                                    ? campaignHold ? 'Campaign waiting to send' : mode === 'simulation' ? 'Simulation is processing' : mode === 'sendgrid_sandbox' ? 'Checking with SendGrid sandbox' : `Submitting to ${liveProviderName}`
+                                    ? campaignHold ? (campaignHold.review_at ? 'Sending on hold · health review required' : 'Campaign waiting to send') : mode === 'simulation' ? 'Simulation is processing' : mode === 'sendgrid_sandbox' ? 'Checking with SendGrid sandbox' : `Submitting to ${liveProviderName}`
                                     : waitingForSendGridFeedback ? 'Waiting for SendGrid delivery results' : mode === 'simulation' ? 'Simulation completed' : mode === 'sendgrid_sandbox' ? 'SendGrid sandbox checks finished' : mode === 'sendgrid_live' ? 'SendGrid delivery results complete' : mode === 'smtp_live' ? 'SMTP submission run finished' : 'Campaign processing completed'}
                             </h2>
                             <p className="text-muted-foreground mt-0.5 text-sm">
@@ -398,7 +406,7 @@ export default function Detail({
                         )}
                         <div className="text-muted-foreground mt-1 flex flex-col gap-x-5 gap-y-1 sm:flex-row sm:flex-wrap">
                             <p>Sending started: {processingStartedAt ? new Date(processingStartedAt).toLocaleString() : 'Not recorded'}</p>
-                            <p>{campaign.completed_at ? `Submission queue finished: ${new Date(campaign.completed_at).toLocaleString()}` : 'Submission queue: still processing'}</p>
+                            <p>{campaign.completed_at ? `Submission queue finished: ${new Date(campaign.completed_at).toLocaleString()}` : campaignHold && !campaignHold.next_at ? 'Submission queue: on hold' : 'Submission queue: still processing'}</p>
                             {mode === 'sendgrid_live' && <p>Latest SendGrid event: {lastSendGridFeedbackAt ? new Date(lastSendGridFeedbackAt).toLocaleString() : 'Awaiting event'}</p>}
                         </div>
                     </div>
@@ -713,6 +721,20 @@ export default function Detail({
                     ))}
                     {!events.data.length && <p className="text-muted-foreground text-sm">No delivery events yet.</p>}
                     <Pages page={events} />
+                </Panel>}
+                {notificationHistory.total > 0 && <Panel title="Notification history" description="System mail handoffs and their current status. Sent means accepted by the configured mail service.">
+                    {notificationHistory.data.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-3 text-sm">
+                        <span>{item.event.startsWith('held:') ? 'Health hold' : item.event.startsWith('cleared:') ? 'Health hold cleared' : item.event.startsWith('resumed:') ? 'Campaign resumed' : readableLabel(item.event)} · {item.member_name ?? 'Platform administrator'}</span>
+                        <span className="text-muted-foreground">{readableLabel(item.status)} · {new Date(item.sent_at ?? item.created_at).toLocaleString()}</span>
+                    </div>)}
+                    <Pages page={notificationHistory} />
+                </Panel>}
+                {queueSummaries.total > 0 && <Panel title="Queue summary emails" description="Summaries are prepared 24 hours after each group finishes submitting. Later feedback may arrive afterward.">
+                    {queueSummaries.data.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 border-b py-3 text-sm">
+                        <span>Queue groups {item.first_batch}–{item.last_batch}</span>
+                        <span className="text-muted-foreground">{readableLabel(item.status)} · {item.sent_count} sent{item.attention_count > 0 ? ` · ${item.attention_count} need attention` : ''}{item.report_at && item.status === 'waiting' ? ` · Due ${new Date(item.report_at).toLocaleString()}` : ''}</span>
+                    </div>)}
+                    <Pages page={queueSummaries} />
                 </Panel>}
                 <Panel title="Campaign state history">
                     <div className="mb-3 flex justify-end">

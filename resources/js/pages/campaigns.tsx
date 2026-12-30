@@ -32,6 +32,7 @@ export type Campaign = {
     recipient_snapshot_eligible?: number;
     recipient_snapshot_error?: string | null;
     pacing_batch_size?: number | null;
+    queue_summary_emails?: string[] | null;
     pacing_auto_growth?: boolean;
     pacing_batch_end?: number | null;
     pacing_current_batch?: number | null;

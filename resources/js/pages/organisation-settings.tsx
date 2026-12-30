@@ -16,6 +16,7 @@ type Props = {
         postal_address: string | null;
         email_branding?: Branding | null;
         workspace_branding?: { primary_color?: string } | null;
+        campaign_alert_preferences?: { notify_owners?: boolean; additional_user_ids?: number[] } | null;
         max_campaign_recipients: number | null;
         platform_max_campaign_recipients: number;
         campaign_pacing_interval_hours: number;
@@ -39,6 +40,10 @@ export default function OrganisationSettings({ organisation, canUpdate, canManag
     const campaignPacing = useForm({
         campaign_pacing_interval_hours: String(organisation.campaign_pacing_interval_hours),
         simulation_pacing_interval_minutes: String(organisation.simulation_pacing_interval_minutes),
+    });
+    const alerts = useForm({
+        notify_owners: organisation.campaign_alert_preferences?.notify_owners ?? true,
+        additional_user_ids: organisation.campaign_alert_preferences?.additional_user_ids ?? [] as number[],
     });
     return (
         <Workspace title="Workspace settings" subtitle={organisation.name}>
@@ -70,6 +75,18 @@ export default function OrganisationSettings({ organisation, canUpdate, canManag
             </Panel>
             <WorkspaceBranding id={organisation.id} primaryColor={organisation.workspace_branding?.primary_color} canUpdate={canUpdate} />
             <EmailBranding id={organisation.id} branding={organisation.email_branding} canUpdate={canUpdate} />
+            {canManageMembers && <Panel title="Campaign alert recipients" description="Owners receive hold and resume alerts by default. Campaign creators and the users who schedule campaigns are also notified. Platform administrators receive health-hold alerts.">
+                <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); alerts.patch(`/organisations/${organisation.id}/campaign-alerts`); }}>
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={alerts.data.notify_owners} onChange={(e) => alerts.setData('notify_owners', e.target.checked)} /> Notify company owners</label>
+                    <p className="text-sm font-medium">Additional workspace members</p>
+                    {members.map((member) => <label key={member.id} className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={alerts.data.additional_user_ids.includes(member.id)} onChange={(e) => alerts.setData('additional_user_ids', e.target.checked ? [...alerts.data.additional_user_ids, member.id] : alerts.data.additional_user_ids.filter((id) => id !== member.id))} />
+                        {member.name} · {member.email}
+                    </label>)}
+                    <Errors errors={alerts.errors} />
+                    <Button disabled={alerts.processing}>Save alert recipients</Button>
+                </form>
+            </Panel>}
             <Panel
                 title="Campaign audience limit"
                 description={`Set the maximum number of eligible recipients for a campaign in this workspace. The platform limit is ${organisation.platform_max_campaign_recipients.toLocaleString()}. This setting applies to new campaigns.`}
